@@ -3,6 +3,7 @@ import { colors } from '@Cypher/style-guide';
 
 interface Style {
     main: ViewStyle;
+    content: ViewStyle;
     valueView: ViewStyle;
     kindIcon: ImageStyle;
     sats: TextStyle;
@@ -22,7 +23,12 @@ interface Style {
 export default StyleSheet.create<Style>({
     main: {
         flex: 1,
+    },
+    // Side padding on the scrolled content, not on the ScrollView: on the ScrollView it shifted
+    // the whole screen sideways in a right-to-left layout, so the amount sat off-centre in Arabic.
+    content: {
         paddingHorizontal: 25,
+        paddingBottom: 40,
     },
     valueView: {
         alignSelf: 'center',

@@ -170,7 +170,7 @@ export default function ArkTransactionDetailsScreen({ route }: Props) {
         <ScreenLayout showToolbar isBackButton title={loc.cypherbox.ark.tx_details.title}>
             <ScrollView
                 style={styles.main}
-                contentContainerStyle={{ paddingBottom: 40 }}
+                contentContainerStyle={styles.content}
                 showsVerticalScrollIndicator={false}
             >
                 {/* Amount block — matches Invoice screen styling. The kind
