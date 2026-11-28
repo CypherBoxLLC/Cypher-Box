@@ -42,6 +42,7 @@ import { processHotVaultTxsForActivity } from "@Cypher/services/hotVaultActivity
 import { processStrikeInvoicesForActivity } from "@Cypher/services/strikeActivityDiff";
 import { bitcoinRecommendedFee, createInvoice, getInvoiceByLightening, getMe, getTransactionHistory, refreshCoinOSToken } from "@Cypher/api/coinOSApis";
 import { btc, btcUnit, formatNumber, SATS } from "@Cypher/helpers/coinosHelper";
+import { normalizeSendDestination } from "@Cypher/helpers/bitcoinAddress";
 import { AbstractWallet, HDSegwitBech32Wallet, HDSegwitP2SHWallet } from "../../../class";
 import loc, { formatBalance, formatBalanceWithoutSuffix } from '../../../loc';
 import { initialState, walletReducer } from "../../../screen/wallets/add";
@@ -713,7 +714,7 @@ export default function HomeScreen({ route }: Props) {
       if(startsWithLn(sendAddress)){
         handleLighteningInvoice()
       } else {
-        dispatchNavigate('SendScreen', { currency, matchedRate, destination: sendAddress.toLowerCase() });
+        dispatchNavigate('SendScreen', { currency, matchedRate, destination: normalizeSendDestination(sendAddress) });
       }
     }
   }, [sendAddress, isAuth, token])

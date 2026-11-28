@@ -20,6 +20,7 @@ import { shortenAddress } from "../ColdStorage";
 import { isLightningRequest } from "@Cypher/helpers/addressDisplay";
 import { emailRegex } from "@Cypher/helpers/regex";
 import { btc, SATS } from "@Cypher/helpers/coinosHelper";
+import { isBitcoinOnchainAddress, normalizeSendDestination } from "@Cypher/helpers/bitcoinAddress";
 
 /**
  * Local BOLT11 decode — extracts the satoshi amount from a pasted
@@ -301,6 +302,15 @@ export default function SendScreen({ navigation, route }: any) {
                 setIsLoading(false);
                 return;
             }
+            // validateAddress goes by the first characters, which is right while someone is still
+            // typing. At this point the address is final, so one that reads as Bitcoin has to decode
+            // as Bitcoin. Stopping here keeps a mistyped address from being carried into the review
+            // as a Liquid one. A username can begin with 1 or 3 as well, and has an @.
+            if (validation.type === 'bitcoin' && !sender.includes('@') && !isBitcoinOnchainAddress(sender)) {
+                SimpleToast.show(loc.cypherbox.payments.send.enter_valid_destination, SimpleToast.LONG);
+                setIsLoading(false);
+                return;
+            }
         }
         if(info?.fiatAmount) {
             dispatchNavigate('ReviewPayment', {
@@ -343,7 +353,7 @@ export default function SendScreen({ navigation, route }: any) {
             } finally {
                 setIsLoading(false);
             }
-        } else if (sender.startsWith('bc')) { //bitcoin onchain
+        } else if (isBitcoinOnchainAddress(sender)) { //bitcoin onchain, any address format
             if (sats == '') {
                 SimpleToast.show(loc.cypherbox.payments.common.enter_amount, SimpleToast.SHORT);
                 setIsLoading(false);
@@ -369,7 +379,7 @@ export default function SendScreen({ navigation, route }: any) {
                     value: sats,
                     converted: usd,
                     isSats: isSats,
-                    to: info?.isWithdrawal ? info?.to : sender,
+                    to: info?.isWithdrawal ? info?.to : normalizeSendDestination(sender),
                     fees: 0,
                     total: info?.total,
                     matchedRate: info?.matchedRate,

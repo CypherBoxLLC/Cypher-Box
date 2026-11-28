@@ -18,6 +18,7 @@ import TextViewV2 from "../Invoice/TextView"
 import useAuthStore from "@Cypher/stores/authStore";
 import { FALLBACK_FEE_TIERS, bitcoinRecommendedFee, bitcoinSendFee, getCurrencyRates, getMe, sendBitcoinPayment, sendCoinsViaUsername, sendLightningPayment } from "@Cypher/api/coinOSApis";
 import { btc, formatNumber, getStrikeCurrency, matchKeyAndValue, SATS } from "@Cypher/helpers/coinosHelper";
+import { isBitcoinOnchainAddress } from "@Cypher/helpers/bitcoinAddress";
 import { FeeSelection } from "./FeeSelection/FeeSelection";
 import bolt11 from "bolt11";
 import { startsWithLn } from "../Send";
@@ -154,6 +155,10 @@ function buildTradingFeeText(
 
 export default function ReviewPayment({ navigation, route }: Props) {
     const { value, converted, isSats, isMaxUSDSelected = false, to, type, recommendedFee: recommendedFeeParam, currency, isWithdrawal = false, wallet = null, description, receiveType, vaultTab, total } = route?.params;
+    // Whether the destination is a Bitcoin on-chain address in any format (bc1..., 1..., 3...). Decided
+    // by decoding the address, not by its first letters: asking "does it start with bc" sent the older
+    // formats down the Liquid path and skipped the Strike on-chain fee tiers for them.
+    const toIsBitcoin = isBitcoinOnchainAddress(to);
     // Fee rates arrive as a route param from HomeScreen, but that fetch is
     // conditional and network-dependent, so the param can be undefined when
     // the user navigates here quickly after app start (or mempool.space was
@@ -421,7 +426,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
     }, [receiveType]);
 
     useEffect(() => {
-        if(to && to.startsWith('bc') && receiveType == false){
+        if(to && toIsBitcoin && receiveType == false){
             handleStrikeOnChainFee();
         }
     }, [to, receiveType, isWithdrawal])
@@ -433,7 +438,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
     }, [to, isSats, receiveType, isWithdrawal])
 
     useEffect(() => {
-        if(to && to.startsWith('bc') && selectedStrikeFee && !receiveType){
+        if(to && toIsBitcoin && selectedStrikeFee && !receiveType){
             handleStrikeBTCFee(selectedStrikeFee?.id);
         }
     }, [to, selectedStrikeFee, receiveType])
@@ -734,7 +739,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
             return;
         }
         SimpleToast.show(
-            to.startsWith('bc') ? loc.cypherbox.payments.common.send_bitcoin_failed : loc.cypherbox.payments.common.send_liquid_failed,
+            toIsBitcoin ? loc.cypherbox.payments.common.send_bitcoin_failed : loc.cypherbox.payments.common.send_liquid_failed,
             SimpleToast.SHORT,
         );
     };
@@ -778,7 +783,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
         }
         setFeeLoading(true);
         const amount = isSats ? value : converted;
-        if (to.startsWith('bc')) { //bitcoin onchain
+        if (toIsBitcoin) { //bitcoin onchain
             const feeForBamskki = (0.1 / 100) * Number(amount);
             // const remainingAmount = Number(amount) - feeForBamskki;
             const remainingAmount = Number(amount);
@@ -1260,7 +1265,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
                     setIsSendLoading(false);
                 }
             }
-        } else if (to.startsWith('bc')) { //bitcoin onchain
+        } else if (toIsBitcoin) { //bitcoin onchain
             if (amount == '') {
                 SimpleToast.show(loc.cypherbox.payments.common.enter_amount, SimpleToast.SHORT);
                 setIsSendLoading(false);
