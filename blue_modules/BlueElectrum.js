@@ -3,10 +3,13 @@ import { Alert } from 'react-native';
 import { LegacyWallet, SegwitBech32Wallet, SegwitP2SHWallet, TaprootWallet } from '../class';
 import DefaultPreference from 'react-native-default-preference';
 import loc from '../loc';
+import { isConnectionLostError } from '../src/helpers/broadcastOutcome';
 import WidgetCommunication from './WidgetCommunication';
 import alert from '../components/Alert';
 const bitcoin = require('bitcoinjs-lib');
-const ElectrumClient = require('electrum-client');
+// electrum-client, with every request settling and the server's certificate checked: see GuardedElectrumClient.js
+const ElectrumClient = require('./GuardedElectrumClient');
+const { isCertificateError, ElectrumCertificateError } = require('./electrumCertificate');
 const reverse = require('buffer-reverse');
 const BigNumber = require('bignumber.js');
 
@@ -46,15 +49,33 @@ async function _getRealm() {
 }
 
 const storageKey = 'ELECTRUM_PEERS';
-const defaultPeer = { host: 'electrum1.bluewallet.io', ssl: '443' };
+// The built-in servers. Each connection checks the server's certificate (GuardedElectrumClient), so every one here has a
+// certificate from a public authority issued for the exact name dialed. Checked on 2026-11-26 from a Mac with
+//   openssl s_client -connect HOST:PORT -servername HOST -verify_hostname HOST </dev/null
+// Dropped at that check: bitcoin.lukechilds.co and electrum.bitaroo.net (self-signed), electrum.jochen-hoenicke.de and
+// electrum1.bluewallet.io (refused connections, as did electrum2 and electrum3 there). mainnet.foundationdevices.com
+// answers with a certificate for mainnet-0.foundation.xyz only, so that is the name dialed now. Old names a user may
+// have saved are moved over: renamedHosts.
+const defaultPeer = { host: 'electrum.acinq.co', ssl: '50002' };
 const hardcodedPeers = [
-  { host: 'mainnet.foundationdevices.com', ssl: '50002' },
-  { host: 'bitcoin.lukechilds.co', ssl: '50002' },
-  { host: 'electrum.jochen-hoenicke.de', ssl: '50006' },
-  { host: 'electrum1.bluewallet.io', ssl: '443' },
+  { host: 'mainnet-0.foundation.xyz', ssl: '50002' },
   { host: 'electrum.acinq.co', ssl: '50002' },
-  { host: 'electrum.bitaroo.net', ssl: '50002' },
+  { host: 'electrum.blockstream.info', ssl: '50002' },
 ];
+
+// Hosts that used to be built in. Same servers, but their certificates are issued for the new names only (BlueWallet's
+// is issued for electrum2.bluewallet.io alone; it isn't built in here because it couldn't be reached at the check).
+const renamedHosts = {
+  'mainnet.foundationdevices.com': 'mainnet-0.foundation.xyz',
+  'electrum1.bluewallet.io': 'electrum2.bluewallet.io',
+  'electrum3.bluewallet.io': 'electrum2.bluewallet.io',
+};
+
+/** The name to dial for a host: the new name of a renamed built-in server, any other host as given. */
+function canonicalHost(host) {
+  if (!host) return host;
+  return renamedHosts[host.trim().toLowerCase()] || host;
+}
 
 /** @type {ElectrumClient} */
 let mainClient;
@@ -64,6 +85,8 @@ let serverName = false;
 let disableBatching = false;
 let connectionAttempt = 0;
 let currentPeerIndex = Math.floor(Math.random() * hardcodedPeers.length);
+// the server connectMain last tried, which serverAnswers() tries again once the open connection is down
+let lastPeer = null;
 
 let latestBlockheight = false;
 let latestBlockheightTimestamp = false;
@@ -96,9 +119,11 @@ async function connectMain() {
   }
   let usingPeer = await getNextPeer();
   const savedPeer = await getSavedPeer();
-  if (savedPeer && savedPeer.host && (savedPeer.tcp || savedPeer.ssl)) {
+  const usingSaved = !!(savedPeer && savedPeer.host && (savedPeer.tcp || savedPeer.ssl));
+  if (usingSaved) {
     usingPeer = savedPeer;
   }
+  lastPeer = usingPeer;
 
   await DefaultPreference.setName('group.io.cypherbox.btc');
   try {
@@ -119,6 +144,8 @@ async function connectMain() {
     console.log(e);
   }
 
+  // the server answered but its certificate was refused (GuardedElectrumClient), so nothing was sent to it
+  let certificateRefused = false;
   try {
     console.log('begin connection:', JSON.stringify(usingPeer));
     mainClient = new ElectrumClient(global.net, global.tls, usingPeer.ssl || usingPeer.tcp, usingPeer.host, usingPeer.ssl ? 'tls' : 'tcp');
@@ -174,6 +201,7 @@ async function connectMain() {
     }
   } catch (e) {
     mainConnected = false;
+    certificateRefused = !!usingPeer.ssl && isCertificateError(e);
     console.log('bad connection:', JSON.stringify(usingPeer), e);
   }
 
@@ -181,8 +209,12 @@ async function connectMain() {
     console.log('retry');
     connectionAttempt = connectionAttempt + 1;
     mainClient.close && mainClient.close();
-    if (connectionAttempt >= 5) {
-      presentNetworkErrorAlert(usingPeer);
+    if (certificateRefused && usingSaved) {
+      // the saved server shows the same certificate on every try, so retrying can't help: only the user can act (switch
+      // it to its TCP port, give it a proper certificate, or go back to the built-in servers)
+      presentNetworkErrorAlert(usingPeer, true);
+    } else if (connectionAttempt >= 5) {
+      presentNetworkErrorAlert(usingPeer, certificateRefused);
     } else {
       console.log('reconnection attempt #', connectionAttempt);
       await new Promise(resolve => setTimeout(resolve, 500)); // sleep
@@ -191,19 +223,63 @@ async function connectMain() {
   }
 }
 
-async function presentNetworkErrorAlert(usingPeer) {
+// "Use this phone only for signing" is on. Required when asked: the store is app code this module doesn't load.
+function isSigningPhone() {
+  try {
+    return !!require('../src/stores/authStore').default.getState().signingMode;
+  } catch (_) {
+    return false;
+  }
+}
+
+// No wallet in the app's storage. Required when asked: BlueApp loads this module, so it can't be loaded from the top.
+function hasNoWallets() {
+  try {
+    return require('../BlueApp').getWallets().length === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * @param usingPeer the server the last attempt dialed, if any
+ * @param certificateRefused whether that attempt failed on the server's certificate rather than on reaching it: a
+ *   built-in server's is then someone on the network posing as it (or a certificate gone bad, which the user can't fix);
+ *   a saved server's is the user's own server to put right, or to leave
+ */
+async function presentNetworkErrorAlert(usingPeer, certificateRefused = false) {
   if (await isDisabled()) {
     console.log(
       'Electrum connection disabled by user. Perhaps we are attempting to show this network error alert after the user disabled connections.',
     );
     return;
   }
+  if (isSigningPhone()) {
+    // a phone kept offline to sign with isn't meant to reach the server, so there's nothing to fix; as Cancel would
+    console.log('Signing mode: not showing the network error alert');
+    connectionAttempt = 0;
+    return;
+  }
+  if (hasNoWallets()) {
+    // nothing here needs the server yet: a fresh install still on the Terms, the seed-signer gate (which asks for the
+    // phone to be offline), or wallets not loaded yet; no alert over those screens, a look again in a while, and the
+    // alert once there is a wallet to serve
+    console.log('No wallets: not showing the network error alert');
+    connectionAttempt = 0;
+    setTimeout(connectMain, 15000);
+    return;
+  }
+  const server = usingPeer ? { server: `${usingPeer.host}:${usingPeer.ssl || usingPeer.tcp}` } : {};
+  let title = loc.errors.network;
+  let message = loc.formatString(usingPeer ? loc.settings.electrum_unable_to_connect : loc.settings.electrum_error_connect, server);
+  if (certificateRefused && usingPeer) {
+    const builtIn = hardcodedPeers.some(peer => peer.host === usingPeer.host && peer.ssl === usingPeer.ssl);
+    title = loc.settings.electrum_cert_refused_title;
+    message = loc.formatString(builtIn ? loc.settings.electrum_cert_refused_default : loc.settings.electrum_cert_refused_saved, server);
+  }
   Alert.alert(
-    loc.errors.network,
-    loc.formatString(
-      usingPeer ? loc.settings.electrum_unable_to_connect : loc.settings.electrum_error_connect,
-      usingPeer ? { server: `${usingPeer.host}:${usingPeer.ssl ?? usingPeer.tcp}` } : {},
-    ),
+    title,
+    message,
     [
       {
         text: loc.wallets.list_tryagain,
@@ -280,14 +356,21 @@ async function getCurrentPeer() {
 async function getNextPeer() {
   const peer = getCurrentPeer();
   currentPeerIndex++;
-  if (currentPeerIndex + 1 >= hardcodedPeers.length) currentPeerIndex = 0;
+  // past the last one, start over (it used to skip the last server: with fewer servers now, each one counts)
+  if (currentPeerIndex >= hardcodedPeers.length) currentPeerIndex = 0;
   return peer;
 }
 
 async function getSavedPeer() {
-  const host = await AsyncStorage.getItem(ELECTRUM_HOST);
+  let host = await AsyncStorage.getItem(ELECTRUM_HOST);
   const port = await AsyncStorage.getItem(ELECTRUM_TCP_PORT);
   const sslPort = await AsyncStorage.getItem(ELECTRUM_SSL_PORT);
+  // a built-in server saved under its old name is moved to the name its certificate is issued for, for good
+  const renamed = canonicalHost(host);
+  if (host && renamed !== host) {
+    host = renamed;
+    await AsyncStorage.setItem(ELECTRUM_HOST, host);
+  }
   return { host, tcp: port, ssl: sslPort };
 }
 
@@ -456,6 +539,108 @@ module.exports.getTransactionsFullByAddress = async function (address) {
   return ret;
 };
 
+// A batch the server refused (an error for the whole batch, or no reply in time: see GuardedElectrumClient.js) is asked
+// again in batches of RETRY_BATCH_SIZE, and if one of those is refused too, one item per request, ONE_BY_ONE_AT_ONCE
+// requests at a time. In the heavy-wallet test (2026-11-12) mainnet.foundationdevices.com refused verbose transaction
+// batches of 30 and 100 but took 10, and electrum.bitaroo.net refused batches of 45 only when busy.
+const RETRY_BATCH_SIZE = 10;
+const ONE_BY_ONE_AT_ONCE = 10;
+
+// How each connection's server has taken each kind of request: in the caller's batches, in batches of RETRY_BATCH_SIZE,
+// or one by one. A refusal moves that kind down for the rest of the connection, so later batches go out at a size that
+// worked instead of being refused first. A new connection starts with the caller's batches again.
+const CALLER_BATCHES = 0;
+const SMALLER_BATCHES = 1;
+const ONE_BY_ONE = 2;
+const batchModes = new WeakMap();
+
+function batchModeOf(client, kind) {
+  return batchModes.get(client)?.[kind] ?? CALLER_BATCHES;
+}
+
+function lowerBatchMode(client, kind, mode, error) {
+  const modes = batchModes.get(client) ?? {};
+  modes[kind] = Math.max(modes[kind] ?? CALLER_BATCHES, mode);
+  batchModes.set(client, modes);
+  const next = modes[kind] === ONE_BY_ONE ? 'asking one by one' : `asking in batches of ${RETRY_BATCH_SIZE}`;
+  console.log('Electrum', kind, 'batch failed:', error?.message ?? JSON.stringify(error), '-', next);
+  return modes[kind];
+}
+
+// Calls ask(item) for each item, at most `atOnce` waiting at a time, and resolves with the answers in order. The first
+// failure rejects the lot, and nothing more is sent after it.
+async function askAtMost(atOnce, items, ask) {
+  const answers = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next++;
+      try {
+        answers[index] = await ask(items[index]);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  const workers = [];
+  for (let w = 0; w < Math.min(atOnce, items.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  return answers;
+}
+
+/**
+ * Sends a batch the way the multiGet functions always have, and resolves the way the client does for one:
+ * [{ param, result, error }]. A server that takes the batch gets exactly the request it always got. One that refuses it
+ * gets its items again in smaller batches and then one by one (see RETRY_BATCH_SIZE). A connection that went down while
+ * the batch waited isn't a refusal: that error goes to the caller as before, without asking again.
+ *
+ * @param kind {String} the kind of request, as batchModes keeps it
+ * @param params {Array} one item per request
+ * @param ask {{batch: Function, one: Function}} batch(client, params) sends a batch of the same request,
+ * one(client, param) a single request for one item
+ * @returns {Promise<Array>}
+ */
+async function batchWithRetries(kind, params, ask) {
+  const client = mainClient;
+  let mode = batchModeOf(client, kind);
+
+  if (mode === CALLER_BATCHES) {
+    try {
+      return await ask.batch(client, params);
+    } catch (error) {
+      if (client.status === 0) throw error;
+      // a batch no bigger than the retry size would only be asked the same way again
+      mode = lowerBatchMode(client, kind, params.length > RETRY_BATCH_SIZE ? SMALLER_BATCHES : ONE_BY_ONE, error);
+    }
+  }
+
+  const results = [];
+  let next = 0;
+  if (mode === SMALLER_BATCHES) {
+    for (; next < params.length; next += RETRY_BATCH_SIZE) {
+      let reply;
+      try {
+        reply = await ask.batch(client, params.slice(next, next + RETRY_BATCH_SIZE));
+      } catch (error) {
+        if (client.status === 0) throw error;
+        mode = lowerBatchMode(client, kind, ONE_BY_ONE, error);
+        break;
+      }
+      results.push(...reply);
+    }
+  }
+
+  if (mode === ONE_BY_ONE) {
+    const rest = params.slice(next);
+    const answers = await askAtMost(ONE_BY_ONE_AT_ONCE, rest, param => ask.one(client, param));
+    rest.forEach((param, index) => results.push({ param, result: answers[index] }));
+  }
+
+  return results;
+}
+
 /**
  *
  * @param addresses {Array}
@@ -494,7 +679,10 @@ module.exports.multiGetBalanceByAddress = async function (addresses, batchsize) 
         balances.push({ result: promiseResults[resultIndex], param: index2scripthash[resultIndex] });
       }
     } else {
-      balances = await mainClient.blockchainScripthash_getBalanceBatch(scripthashes);
+      balances = await batchWithRetries('blockchain.scripthash.get_balance', scripthashes, {
+        batch: (client, hashes) => client.blockchainScripthash_getBalanceBatch(hashes),
+        one: (client, hash) => client.blockchainScripthash_getBalance(hash),
+      });
     }
 
     for (const bal of balances) {
@@ -533,7 +721,10 @@ module.exports.multiGetUtxoByAddress = async function (addresses, batchsize) {
       // electrs OTOH supports it, but we dont know it we are currently connected to it or to EPS
       // so it is pretty safe to do nothing, as caller can derive UTXO from stored transactions
     } else {
-      results = await mainClient.blockchainScripthash_listunspentBatch(scripthashes);
+      results = await batchWithRetries('blockchain.scripthash.listunspent', scripthashes, {
+        batch: (client, hashes) => client.blockchainScripthash_listunspentBatch(hashes),
+        one: (client, hash) => client.blockchainScripthash_listunspent(hash),
+      });
     }
 
     for (const utxos of results) {
@@ -583,7 +774,10 @@ module.exports.multiGetHistoryByAddress = async function (addresses, batchsize) 
         results.push({ result: histories[historyIndex], param: index2scripthash[historyIndex] });
       }
     } else {
-      results = await mainClient.blockchainScripthash_getHistoryBatch(scripthashes);
+      results = await batchWithRetries('blockchain.scripthash.get_history', scripthashes, {
+        batch: (client, hashes) => client.blockchainScripthash_getHistoryBatch(hashes),
+        one: (client, hash) => client.blockchainScripthash_getHistory(hash),
+      });
     }
 
     for (const history of results) {
@@ -693,17 +887,24 @@ module.exports.multiGetTransactionByTxid = async function (txids, batchsize, ver
         }
       }
     } else {
-      results = await mainClient.blockchainTransaction_getBatch(chunk, verbose);
+      results = await batchWithRetries(verbose ? 'blockchain.transaction.get verbose' : 'blockchain.transaction.get', chunk, {
+        batch: (client, ids) => client.blockchainTransaction_getBatch(ids, verbose),
+        one: (client, id) => getTransactionAlone(client, id, verbose),
+      });
     }
 
+    // Items the server couldn't fit in its reply: "response too large (over 1,000,000 bytes" (electrum.acinq.co, for the
+    // items after a batch's reply passes 1 MB). Each is asked again on its own and raw, as before, but a few at a time
+    // instead of one after another. Raw is about a tenth of the size, which matters to ElectrumX servers that slow down
+    // a connection by the bytes it pulls, and some of these don't fit a reply even alone when verbose. A verbose one is
+    // decoded here, as before; a raw one stays hex, as raw callers take it.
+    const tooLarge = results.filter(txdata => txdata.error && txdata.error.code === -32600);
+    const hexes = await askAtMost(ONE_BY_ONE_AT_ONCE, tooLarge, txdata => mainClient.blockchainTransaction_get(txdata.param, false));
+    tooLarge.forEach((txdata, index) => {
+      txdata.result = verbose ? txhexToElectrumTransaction(hexes[index]) : hexes[index];
+    });
+
     for (const txdata of results) {
-      if (txdata.error && txdata.error.code === -32600) {
-        // response too large
-        // lets do single call, that should go through okay:
-        txdata.result = await mainClient.blockchainTransaction_get(txdata.param, false);
-        // since we used VERBOSE=false, server sent us plain txhex which we must decode on our end:
-        txdata.result = txhexToElectrumTransaction(txdata.result);
-      }
       ret[txdata.param] = txdata.result;
       if (ret[txdata.param]) delete ret[txdata.param].hex; // compact
     }
@@ -735,6 +936,42 @@ module.exports.multiGetTransactionByTxid = async function (txids, batchsize, ver
 
   return ret;
 };
+
+/**
+ * Removes cached raw txhexes (non-verbose) of these txids, so next time they are fetched from the server. Used when a
+ * cached copy fails verification (e.g. it was saved while connected to a malicious server)
+ *
+ * @param txids {string[]}
+ * @returns {Promise<void>}
+ */
+module.exports.forgetCachedTransactions = async function (txids) {
+  try {
+    const realm = await _getRealm();
+    realm.write(() => {
+      for (const txid of txids) {
+        const cached = realm.objectForPrimaryKey('Cache', txid + '_non_verbose');
+        if (cached) realm.delete(cached);
+      }
+    });
+  } catch (error) {
+    console.warn('forgetCachedTransactions(): failed to drop cached transactions', error);
+  }
+};
+
+// One transaction asked on its own, for a batch the server refused. Still verbose when asked verbose, so its
+// confirmations and times come from the server and it's cached as before. Only one too large to send verbose even alone
+// is asked raw and decoded here, with confirmations and times estimated from the height its address history gave.
+async function getTransactionAlone(client, txid, verbose) {
+  let tx;
+  try {
+    tx = await client.blockchainTransaction_get(txid, verbose);
+  } catch (error) {
+    if (!verbose || error?.code !== -32600) throw error;
+    return txhexToElectrumTransaction(await client.blockchainTransaction_get(txid, false));
+  }
+  // a server that can't do verbose sends the hex
+  return verbose && typeof tx === 'string' ? txhexToElectrumTransaction(tx) : tx;
+}
 
 /**
  * Simple waiter till `mainConnected` becomes true (which means
@@ -896,7 +1133,14 @@ module.exports.broadcast = async function (hex) {
 
 module.exports.broadcastV2 = async function (hex) {
   if (!mainClient) throw new Error('Electrum client is not connected');
-  return mainClient.blockchainTransaction_broadcast(hex);
+  try {
+    return await mainClient.blockchainTransaction_broadcast(hex);
+  } catch (error) {
+    // The connection went before the server answered: the transaction may already be on the network, so say that
+    // instead of a plain failure that invites a second send. A refusal from the server is passed on as it was.
+    if (isConnectionLostError(error)) throw new Error(loc.cypherbox.payments.common.broadcast_outcome_unknown);
+    throw error;
+  }
 };
 
 module.exports.estimateCurrentBlockheight = function () {
@@ -932,12 +1176,15 @@ module.exports.calculateBlockTime = function (height) {
  * @param tcpPort
  * @param sslPort
  * @returns {Promise<boolean>} Whether provided host:port is a valid electrum server
+ * @throws {ElectrumCertificateError} when the server answered but its certificate was refused (GuardedElectrumClient):
+ *   unlike a server that's down, that is for the user to put right, so the caller tells them apart
  */
 module.exports.testConnection = async function (host, tcpPort, sslPort) {
   const client = new ElectrumClient(global.net, global.tls, sslPort || tcpPort, host, sslPort ? 'tls' : 'tcp');
 
   client.onError = () => { }; // mute
   let timeoutId = false;
+  let certificateRefused = null;
   try {
     const rez = await Promise.race([
       new Promise(resolve => {
@@ -950,16 +1197,65 @@ module.exports.testConnection = async function (host, tcpPort, sslPort) {
     await client.server_version('2.7.11', '1.4');
     await client.server_ping();
     return true;
-  } catch (_) {
+  } catch (e) {
+    if (sslPort && isCertificateError(e)) certificateRefused = e;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
+    // close() ends the socket and then destroys it, and on Android each of those removes the native socket: the second
+    // finds it gone and throws on a background thread, which crashes the app. Skipping the end leaves one removal, and
+    // close() still stops the client's keep-alive and reconnecting.
+    client.conn.end = () => {};
     client.close();
   }
 
+  if (certificateRefused) throw new ElectrumCertificateError(host, sslPort, certificateRefused);
   return false;
 };
 
+/**
+ * Whether any Electrum server answers now: a ping on the open connection or, when that's down, fresh connections to
+ * the saved server and every built-in one at once. Once connectMain has given up, the open connection stays down until
+ * the app restarts, so a ping alone would go on missing after a phone that was offline is back online. And any one
+ * server can be down, so asking just one would make a phone that's online look offline, and unlock signing on it.
+ */
+module.exports.serverAnswers = async function () {
+  let timeoutId;
+  const pinged = await Promise.race([
+    module.exports.ping(),
+    // a connection the phone dropped without saying so can leave a ping unanswered
+    new Promise(resolve => {
+      timeoutId = setTimeout(() => resolve(false), 5000);
+    }),
+  ]);
+  clearTimeout(timeoutId);
+  if (pinged) return true;
+  const saved = await getSavedPeer();
+  const peers = [];
+  for (const peer of [lastPeer, saved, ...hardcodedPeers]) {
+    if (!peer || !peer.host || !(peer.tcp || peer.ssl)) continue;
+    if (peers.some(p => p.host === peer.host && p.tcp === peer.tcp && p.ssl === peer.ssl)) continue;
+    peers.push(peer);
+  }
+  return new Promise(resolve => {
+    let left = peers.length;
+    const missed = () => {
+      left--;
+      if (left === 0) resolve(false);
+    };
+    if (left === 0) resolve(false);
+    for (const peer of peers) {
+      module.exports
+        .testConnection(peer.host, peer.tcp, peer.ssl)
+        .then(answered => (answered ? resolve(true) : missed()))
+        .catch(missed);
+    }
+  });
+};
+
 module.exports.forceDisconnect = () => {
+  // nothing is connected after this: with the flag left on, the first socket error of the next connection (a server that
+  // refuses, say) would start a reconnect loop of its own on top of connectMain's retries
+  mainConnected = false;
   mainClient.close();
 };
 
@@ -971,9 +1267,14 @@ module.exports.setBatchingEnabled = () => {
   disableBatching = false;
 };
 module.exports.connectMain = connectMain;
+module.exports.presentNetworkErrorAlert = presentNetworkErrorAlert; // for tests
 module.exports.isDisabled = isDisabled;
 module.exports.setDisabled = setDisabled;
 module.exports.hardcodedPeers = hardcodedPeers;
+module.exports.canonicalHost = canonicalHost;
+module.exports.ElectrumCertificateError = ElectrumCertificateError;
+// the public servers the app picks by itself; any other server is one the user typed in, their own node
+module.exports.isPublicServer = host => hardcodedPeers.some(peer => peer.host === canonicalHost(host));
 module.exports.ELECTRUM_HOST = ELECTRUM_HOST;
 module.exports.ELECTRUM_TCP_PORT = ELECTRUM_TCP_PORT;
 module.exports.ELECTRUM_SSL_PORT = ELECTRUM_SSL_PORT;
@@ -1019,7 +1320,9 @@ function txhexToElectrumTransaction(txhex) {
     blocktime: 0,
   };
 
-  if (txhashHeightCache[ret.txid]) {
+  // An address history gives a pending transaction height 0, or -1 while a parent is pending too. Neither is a block, so
+  // -1 mustn't count as hundreds of thousands of confirmations (which also had it cached as final).
+  if (txhashHeightCache[ret.txid] > 0) {
     // got blockheight where this tx was confirmed
     ret.confirmations = module.exports.estimateCurrentBlockheight() - txhashHeightCache[ret.txid];
     if (ret.confirmations < 0) {

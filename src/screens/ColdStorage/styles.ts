@@ -14,11 +14,16 @@ interface Style {
     priceView: ViewStyle;
     value: TextStyle;
     fees: TextStyle;
+    capsulesNotNeeded: TextStyle;
+    showAllCapsules: ViewStyle;
+    showAllCapsulesText: TextStyle;
+    spendError: TextStyle;
     recipientView: ViewStyle;
     recipientTitle: TextStyle;
     nextBtn: ViewStyle;
     noteInput: TextStyle;
     button: ViewStyle;
+    destinationAddress: TextStyle;
     qrcode: ImageStyle;
     feesDropDown: ViewStyle;
     middleText: ViewStyle;
@@ -41,6 +46,10 @@ interface Style {
     logoImage: ImageStyle;
     vaultIconImage: ImageStyle;
     coldVaultIconImage: ImageStyle;
+    verifySigner: ViewStyle;
+    verifySignerRow: ViewStyle;
+    verifySignerTitle: TextStyle;
+    verifySignerExplainer: TextStyle;
 }
 
 export default StyleSheet.create<Style>({
@@ -100,6 +109,25 @@ export default StyleSheet.create<Style>({
         fontSize: 18,
         marginTop: 5,
     },
+    capsulesNotNeeded: {
+        fontSize: 12,
+        color: '#AAAAAA',
+        marginTop: 4,
+    },
+    showAllCapsules: {
+        alignSelf: 'flex-start',
+        paddingVertical: 6,
+    },
+    showAllCapsulesText: {
+        fontSize: 13,
+        color: colors.white,
+        textDecorationLine: 'underline',
+    },
+    spendError: {
+        fontSize: 14,
+        color: colors.redLight,
+        marginTop: 6,
+    },
     tabs: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -130,7 +158,11 @@ export default StyleSheet.create<Style>({
         borderWidth: 3,
         borderColor: '#B6B6B6',
         width: '50%',
-        height: 35,
+        // at least 35 tall, not exactly: Android's default text padding in a fixed 35 cut the placeholder in half
+        minHeight: 35,
+        paddingVertical: 4,
+        paddingHorizontal: 10,
+        textAlignVertical: 'center',
         borderRadius: 15,
         color: '#FFFFFF',
         textAlign: 'center',
@@ -152,13 +184,22 @@ export default StyleSheet.create<Style>({
     button: {
         backgroundColor: colors.gray.dark,
         borderRadius: 15,
-        height: 38,
+        // grows with the destination: a fixed 38 showed the first 30 or so characters of an address and cut off the
+        // rest, the part the user checks
+        minHeight: 38,
+        paddingVertical: 6,
+        paddingHorizontal: 12,
         alignItems: 'center',
         justifyContent: 'center',
         borderWidth: 3,
         borderColor: '#B6B6B6',
         flex: 1,
         marginEnd: 10,
+    },
+    destinationAddress: {
+        fontSize: 16,
+        lineHeight: 22,
+        textAlign: 'center',
     },
     qrcode: {
         width: 40,
@@ -292,5 +333,31 @@ export default StyleSheet.create<Style>({
         width: 39,
         height: 29,
         marginEnd: 5,
+    },
+    // the "Verify my signing phone" switch under the title, Cold Vault only
+    verifySigner: {
+        marginTop: 12,
+        padding: 12,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: "#333",
+        backgroundColor: "#1a1a1a",
+    },
+    verifySignerRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+    },
+    verifySignerTitle: {
+        fontSize: 14,
+        color: colors.white,
+        flex: 1,
+        marginRight: 12,
+    },
+    verifySignerExplainer: {
+        fontSize: 11,
+        color: "#aaa",
+        lineHeight: 16,
+        marginTop: 8,
     },
 })

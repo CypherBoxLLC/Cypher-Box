@@ -2,13 +2,18 @@ import {
   isNetworkShapedFailure,
   markWithdrawIndeterminate,
 } from '@Cypher/services/coinos/withdrawGuard';
+import { readCoinosJson } from '@Cypher/services/coinos/apiResponse';
 import useAuthStore from '@Cypher/stores/authStore';
+import { expireCoinosSession } from '../services/sessionExpiry';
+import { CoinosRequestError } from '@Cypher/services/coinos/apiResponse';
+import { readCoinosJsonText, refusalLeavesOutcomeUnknown } from '@Cypher/services/coinos/withdrawRefusal';
 import SimpleToast from "react-native-simple-toast";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { updateExchangeRate, EXCHANGE_RATES_STORAGE_KEY } from "../../blue_modules/currency";
 import { getFiatRate } from "../../models/fiatUnit";
 import { assertLnurlPayCallbackUrl, assertAmountWithinSendable, buildCallbackUrl, verifyLnurlPayInvoice } from "./lnurlPayValidation";
+import loc from "../../loc";
 
 const BASE_URL = 'https://coinos.io/api';
 
@@ -94,11 +99,11 @@ if (__DEV__) console.log('Response status:', response.status);
       if (errorText === '2fa required' || errorText.includes('2fa')) {
         throw new Error('2fa required');
       }
-      throw new Error('Invalid username or password');
+      throw new Error(loc.cypherbox.services.coinos_api.invalid_credentials);
     }
     
     if (response.status === 429) {
-      throw new Error('Too many login attempts. Please wait and try again later.');
+      throw new Error(loc.cypherbox.services.coinos_api.too_many_attempts);
     }
 
     // 502/503/504 are transient gateway errors from CoinOS's own
@@ -106,11 +111,11 @@ if (__DEV__) console.log('Response status:', response.status);
     // credential problem. Give the user a retry hint instead of a raw
     // "status 502". Observed intermittently 2026-07-08.
     if (response.status === 502 || response.status === 503 || response.status === 504) {
-      throw new Error('Coinos is temporarily unavailable. Please try again in a moment.');
+      throw new Error(loc.cypherbox.services.coinos_api.temporarily_unavailable);
     }
 
     if (!response.ok) {
-      throw new Error(`Login failed with status ${response.status}`);
+      throw new Error(String(loc.formatString(loc.cypherbox.services.coinos_api.login_failed_status, { status: response.status })));
     }
     
     return await response.json();
@@ -140,7 +145,7 @@ export const refreshCoinOSToken = async (): Promise<string | null> => {
     const Keychain = require('react-native-keychain');
     const credentials = await Keychain.getGenericPassword({
       service: 'coinos-login',
-      authenticationPrompt: { title: 'Authenticate to refresh CoinOS session' },
+      authenticationPrompt: { title: loc.cypherbox.services.coinos_api.auth_prompt_refresh_session },
     });
 
     if (!credentials || !credentials.username || !credentials.password) {
@@ -237,7 +242,12 @@ export const createInvoice = async (invoiceData: any) => {
       },
       body: JSON.stringify({ invoice: invoiceData }),
     }));
-    return await response.json();
+    // CoinOS answers a failed create as HTTP 500 with the reason as a plain
+    // text body (an address type its node cannot serve, for one), so read the
+    // status before parsing: parsing that body as JSON threw a SyntaxError and
+    // the screens showed a generic "try again" with the reason lost. A 401
+    // expires the session, as the other authenticated calls do.
+    return await readCoinosJson(response, () => expireCoinosSession());
   } catch (error) {
     console.error('Error creating invoice:', error);
     throw error;
@@ -310,8 +320,8 @@ export const sendCoinsViaUsername = async (address: string, amount: number, memo
     const user = useAuthStore.getState().user;
 
     if(user?.toLowerCase() === name?.toLowerCase()){
-      SimpleToast.show("Cannot send to self", SimpleToast.SHORT);
-      throw new Error("Cannot send to self");
+      SimpleToast.show(loc.cypherbox.services.coinos_api.cannot_send_to_self, SimpleToast.SHORT);
+      throw new Error(loc.cypherbox.services.coinos_api.cannot_send_to_self);
     }
 
     let url = `https://${domain}/.well-known/lnurlp/${name}`;
@@ -367,7 +377,7 @@ if (__DEV__) console.log('sendToUser: ' ,sendToUser)
         throw paymentResult?.reason;
       }
     } else {
-      SimpleToast.show("Invalid LNURL-Pay response", SimpleToast.SHORT)
+      SimpleToast.show(loc.cypherbox.services.coinos_api.invalid_lnurl_pay_response, SimpleToast.SHORT)
       throw new Error("Invalid LNURL-pay response");
     }
   } catch (error) {
@@ -486,10 +496,13 @@ export const bitcoinSendFee = async (amount: number, address: string, feeRate: n
       },
       body: JSON.stringify({ amount, address, feeRate}),
     }));
-    
-    return await response.text();
+    // CoinOS answers a refused estimate as a non-2xx status with a plain-text
+    // reason. Returning that text as if it were the quote left the screen to
+    // toast it, cut off. Read the status first: a refusal throws with the
+    // reason attached, and only a JSON quote comes back.
+    return await readCoinosJsonText(response);
   } catch (error) {
-    console.error('Error sending bitcoin payment:', error);
+    console.error('Error estimating bitcoin fee:', error);
     throw error;
   }
 };
@@ -515,17 +528,30 @@ export const sendBitcoinPayment = async (
       },
       body: feeRate === 0 ? JSON.stringify({ amount, address }) : JSON.stringify({ amount, address, feeRate, memo }),
     }));
-    return await response.text();
+    // A refusal is a non-2xx status with a plain-text reason (one is a hold on
+    // funds that arrived over Lightning). It used to come back as the return
+    // value and reach the user as a truncated toast. Now only a JSON success
+    // body is returned; anything else throws CoinosRequestError with the
+    // status and the reason, and the screen shows the reason in full.
+    return await readCoinosJsonText(response);
   } catch (error) {
     console.error('Error sending bitcoin payment:', error);
+    // CoinOS answered with a refusal of its own: a clean failure, nothing left
+    // the account, and the screen gets the reason as is. Decided before the
+    // network-shaped test because a refusal whose text happens to contain
+    // "timeout" is not a lost reply. A gateway status or an unreadable success
+    // body is NOT a clean failure and falls through to the marker below.
+    if (error instanceof CoinosRequestError && !refusalLeavesOutcomeUnknown(error)) {
+      throw error;
+    }
     // A network-shaped throw means the request's fate is UNKNOWN: CoinOS may
     // well have accepted it and the reply was lost. Reporting that as a
     // failure is what made the withdraw screen say "Please try again" and
     // re-arm the button, which sends the money a second time. Flag it so
     // callers can branch on a marker instead of guessing from the text.
-    if (isNetworkShapedFailure(error)) {
+    if (error instanceof CoinosRequestError || isNetworkShapedFailure(error)) {
       throw markWithdrawIndeterminate(
-        'This withdrawal may already have been sent. Check your CoinOS history before trying again.',
+        loc.cypherbox.services.coinos_api.withdrawal_may_have_been_sent,
       );
     }
     throw error;
@@ -542,8 +568,7 @@ export const getMe = async () => {
     }));
 if (__DEV__) console.log('response: ', response?.status)
     if(response?.status === 401){
-      SimpleToast.show("Authorization expired. Please login again to continue", SimpleToast.SHORT)
-      useAuthStore.getState().clearAuth();
+      expireCoinosSession();
       return null;
     }
     const result = await response.json()
@@ -679,9 +704,9 @@ export const getOTPsecret = async () => {
     if (!response.ok) {
       const errorText = await response.text();
       if (response.status === 401 && errorText.includes('pin')) {
-        throw new Error('PIN required. Please set a PIN in your CoinOS account first.');
+        throw new Error(loc.cypherbox.services.coinos_api.pin_required);
       }
-      throw new Error(`Failed to get OTP secret: ${response.status}`);
+      throw new Error(String(loc.formatString(loc.cypherbox.services.coinos_api.otp_secret_failed, { status: response.status })));
     }
 
     return await response.json();
@@ -708,9 +733,9 @@ export const enableTwoFA = async (token: string) => {
     if (!response.ok) {
       const errorText = await response.text();
       if (response.status === 401) {
-        throw new Error('Invalid TOTP code. Please try again.');
+        throw new Error(loc.cypherbox.services.coinos_api.invalid_totp);
       }
-      throw new Error(`Failed to enable 2FA: ${errorText}`);
+      throw new Error(String(loc.formatString(loc.cypherbox.services.coinos_api.enable_2fa_failed, { error: errorText })));
     }
 
 if (__DEV__) console.log('[CoinOS] 2FA enabled successfully');
@@ -738,9 +763,9 @@ export const disableTwoFA = async (token: string) => {
     if (!response.ok) {
       const errorText = await response.text();
       if (response.status === 401) {
-        throw new Error('Invalid TOTP code. Please try again.');
+        throw new Error(loc.cypherbox.services.coinos_api.invalid_totp);
       }
-      throw new Error(`Failed to disable 2FA: ${errorText}`);
+      throw new Error(String(loc.formatString(loc.cypherbox.services.coinos_api.disable_2fa_failed, { error: errorText })));
     }
 
 if (__DEV__) console.log('[CoinOS] 2FA disabled successfully');
@@ -785,14 +810,14 @@ if (__DEV__) console.log('[2FA] Response status:', response.status, 'body:', res
     if (!response.ok) {
       if (response.status === 401) {
         if (responseText.includes('captcha')) {
-          throw new Error('Captcha verification failed. Please try again.');
+          throw new Error(loc.cypherbox.services.coinos_api.captcha_failed);
         }
         if (responseText.includes('2fa')) {
-          throw new Error('Invalid 2FA code. Please try again.');
+          throw new Error(loc.cypherbox.services.coinos_api.invalid_2fa);
         }
-        throw new Error(responseText || 'Invalid 2FA code. Please try again.');
+        throw new Error(responseText || loc.cypherbox.services.coinos_api.invalid_2fa);
       }
-      throw new Error(`2FA verification failed: ${responseText}`);
+      throw new Error(String(loc.formatString(loc.cypherbox.services.coinos_api.verify_2fa_failed, { error: responseText })));
     }
 
     // Returns updated user object with full session

@@ -2,14 +2,22 @@
 
 ## Reporting a vulnerability
 
-Email **info@cypherbox.io** with details. Please don't open a public GitHub
-issue for an unpatched vulnerability; we'll coordinate disclosure.
+Preferred: open a private report with the **"Report a vulnerability"** button on
+this repository's [Security tab](https://github.com/CypherBoxLLC/Cypher-Box/security/advisories).
+It goes straight to the maintainers and stays private until we coordinate disclosure.
+
+You can also email **info@cypherbox.io** with details. Either way, please don't
+open a public GitHub issue for an unpatched vulnerability.
 
 Expected response: initial reply within 5 business days, then weekly progress
 updates until resolved.
 
 We pay bounties for valid vulnerability reports. Amounts are determined by
 severity and impact; reach out to info@cypherbox.io to discuss.
+
+Monetary rewards are currently limited to High and Critical severity findings.
+Low and Medium reports are still welcome, and we credit them and fix what they
+surface, but they are not eligible for a monetary reward at this time.
 
 Safe harbour: we will not pursue legal action against good-faith research
 that respects user funds and data and discloses responsibly.

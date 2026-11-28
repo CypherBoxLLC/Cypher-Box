@@ -42,6 +42,8 @@
 // these rather than keeping its own copy, so the reserve the user is asked to
 // fund and the triage that decides what the reserve is for can never disagree.
 
+import loc from '../../../loc';
+
 /** Per exit-tree level: the CPFP child (anchor input + funding input + change)
  *  that bumps that level. Upper-bounded; matches RECOVER_EST_VSIZE in
  *  ./recoverOnchainBoard.ts. Applied `exitDepth` times per capsule. */
@@ -203,6 +205,10 @@ export type ExitTriageVtxo = {
     /** Server recovery-mailbox flag. Does NOT affect exitability: measured
      *  2026-08-19, all 117 unregistered capsules carry a full exit chain. */
     registered?: boolean;
+    /** The Ark server has called this capsule spent (`arkServerSpentVtxoIds`)
+     *  while bark still lists it as Spendable. Nothing on-chain confirms it.
+     *  See ./serverSpentList.ts. */
+    serverSpent?: boolean;
 };
 
 /** Why a capsule holding value is not in the exit set. Every one of these is
@@ -211,6 +217,13 @@ export type ExitTriageVtxo = {
  *  the user has never seen them, and listing them would bury the exclusions
  *  that matter. The measured wallet carries 188 of them against 8 live ones. */
 export type ExitExclusionReason =
+    /** The Ark server says this capsule is already spent, but the wallet has
+     *  no on-chain confirmation of that. Left out of the exit set, but shown
+     *  with its amount and expiry rather than dropped: the server's word
+     *  alone must not make a capsule vanish from the one path that does not
+     *  need the server. Reported by MrHodl. Not overridable here; the
+     *  Re-check action re-asks the server and the chain. */
+    | 'server-says-spent'
     /** Structural: the SDK reports no exit chain for this capsule. */
     | 'no-exit-chain'
     /** Temporal: the server can sweep it before the exit clears its CSV. */
@@ -961,6 +974,16 @@ export function triageArkExit(input: TriageArkExitInput): ExitTriageResult {
             skippedTerminalCount++;
             continue;
         }
+        // Server-reported spend with no on-chain confirmation. Checked FIRST
+        // among the disclosed exclusions so the reason the user reads is the
+        // one that matters: a capsule the server calls spent is excluded for
+        // that, whatever its economics. It keeps its expiry (blocksUntilExpiry
+        // above) so the warning still shows. It used to be filtered out before
+        // triage ever saw it, which is the silent drop this reason replaces.
+        if (v.serverSpent) {
+            exclude('server-says-spent');
+            continue;
+        }
         if (perVb <= 0 || (Number(v.exitTxWeightWu) <= 0 && Number(v.exitDepth) <= 0)) {
             exclude('no-exit-chain');
             continue;
@@ -1122,29 +1145,31 @@ export function triageArkExit(input: TriageArkExitInput): ExitTriageResult {
 export function describeExitNote(note: ExitTriageNote): string {
     switch (note) {
         case 'expiry-unknown':
-            return 'could not check how close it is to expiry';
+            return loc.cypherbox.services.exit_triage.note_expiry_unknown;
         case 'beyond-server-depth-cap':
-            return 'past the server depth cap, so it can only be exited or refreshed';
+            return loc.cypherbox.services.exit_triage.note_beyond_depth_cap;
         case 'under-water':
-            return 'costs more in fees than it returns';
+            return loc.cypherbox.services.exit_triage.note_under_water;
         default:
-            return 'see details';
+            return loc.cypherbox.services.exit_triage.note_see_details;
     }
 }
 
 export function describeExitExclusion(reason: ExitExclusionReason | undefined): string {
     switch (reason) {
+        case 'server-says-spent':
+            return loc.cypherbox.services.exit_triage.exclusion_server_says_spent;
         case 'no-exit-chain':
-            return 'no exit chain available';
+            return loc.cypherbox.services.exit_triage.exclusion_no_exit_chain;
         case 'too-close-to-expiry':
-            return 'too close to expiry to exit safely';
+            return loc.cypherbox.services.exit_triage.exclusion_too_close_to_expiry;
         case 'refresh-before-exiting':
-            return 'expiring soon, refresh it instead of exiting it';
+            return loc.cypherbox.services.exit_triage.exclusion_refresh_before_exiting;
         case 'returns-nothing':
-            return 'network fee is more than it holds';
+            return loc.cypherbox.services.exit_triage.exclusion_returns_nothing;
         case 'fees-dwarf-value':
-            return 'costs far more in fees than it holds';
+            return loc.cypherbox.services.exit_triage.exclusion_fees_dwarf_value;
         default:
-            return 'cannot be exited';
+            return loc.cypherbox.services.exit_triage.exclusion_default;
     }
 }
