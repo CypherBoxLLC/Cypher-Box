@@ -1,5 +1,5 @@
 import React from "react";
-import { View } from "react-native";
+import { StyleProp, View, ViewStyle } from "react-native";
 import GradientCard from "../GradientCard";
 import styles from "./styles";
 import { colors } from "@Cypher/style-guide";
@@ -16,6 +16,8 @@ interface Props {
     isFeeesRate?: boolean;
     showTitle?: boolean;
     currency?: string
+    /** Overrides the outer box, which otherwise stretches to fill its parent. */
+    containerStyle?: StyleProp<ViewStyle>;
 }
 
 const GradientInputNew = ({
@@ -27,12 +29,13 @@ const GradientInputNew = ({
     title,
     isFeeesRate = false,
     showTitle = true,
-    currency
+    currency,
+    containerStyle,
 }: Props) => {
     const gradientColors = sats ? _colors : [colors.gray.thin, colors.gray.thin2];
 
     return (
-        <View style={styles.container}>
+        <View style={[styles.container, containerStyle]}>
             <View style={styles.priceView}>
                 {showTitle &&
                     <Text center style={styles.amount}>{title || 'Amount'}</Text>

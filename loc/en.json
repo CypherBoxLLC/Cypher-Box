@@ -1590,6 +1590,7 @@
         "scan_qr_title": "Scan QR Code",
         "title_edit_amount": "Edit Amount",
         "title_send_bitcoin": "Send Bitcoin",
+        "destination": "Destination",
         "paste_destination_hint": "Paste any address or invoice\n (Bitcoin, Lightning, Liquid)",
         "paste": "Paste"
       },

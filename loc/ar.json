@@ -1588,6 +1588,7 @@
         "scan_qr_title": "مسح رمز QR",
         "title_edit_amount": "تعديل المبلغ",
         "title_send_bitcoin": "إرسال بيتكوين",
+        "destination": "الوجهة",
         "paste_destination_hint": "الصق أي عنوان أو فاتورة\n (بيتكوين، البرق، Liquid)",
         "paste": "لصق"
       },
