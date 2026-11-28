@@ -132,6 +132,36 @@ describe('built-in servers under their new names', () => {
     expect(BlueElectrum.canonicalHost(null)).toBe(null);
   });
 
+  it("BlueWallet's server is built in under the one name its certificate is issued for", () => {
+    expect(BlueElectrum.hardcodedPeers).toContainEqual({ host: 'electrum2.bluewallet.io', ssl: '443' });
+    expect(BlueElectrum.isPublicServer('electrum1.bluewallet.io')).toBe(true); // an old saved name is the same server
+  });
+
+  it('the Terms of Service name exactly the built-in servers, in English and Arabic', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const everNamed = [
+      'electrum1.bluewallet.io',
+      'electrum2.bluewallet.io',
+      'electrum3.bluewallet.io',
+      'mainnet.foundationdevices.com',
+      'mainnet-0.foundation.xyz',
+      'electrum.acinq.co',
+      'electrum.blockstream.info',
+      'electrum.bitaroo.net',
+      'bitcoin.lukechilds.co',
+      'bitcoin.lu.ke',
+      'electrum.jochen-hoenicke.de',
+    ];
+    const builtIn = BlueElectrum.hardcodedPeers.map(peer => peer.host).sort();
+    for (const file of ['src/screens/TermOfService/index.tsx', 'src/screens/TermOfService/TermsArabic.tsx']) {
+      const terms = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+      // a host counts when it is not part of a longer name, so mainnet-0.foundation.xyz is not also "foundation.xyz"
+      const named = everNamed.filter(host => new RegExp(`(^|[^a-z0-9.-])${host.replace(/[.]/g, '\\.')}(?![a-z0-9-])`, 'i').test(terms));
+      expect(named.sort()).toEqual(builtIn);
+    }
+  });
+
   it('every built-in server has a TLS port, and none of the dropped or renamed hosts is left', () => {
     const hosts = BlueElectrum.hardcodedPeers.map(peer => peer.host);
     expect(BlueElectrum.hardcodedPeers.every(peer => peer.ssl && !peer.tcp)).toBe(true);

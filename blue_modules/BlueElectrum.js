@@ -52,19 +52,27 @@ const storageKey = 'ELECTRUM_PEERS';
 // The built-in servers. Each connection checks the server's certificate (GuardedElectrumClient), so every one here has a
 // certificate from a public authority issued for the exact name dialed. Checked on 2026-11-26 from a Mac with
 //   openssl s_client -connect HOST:PORT -servername HOST -verify_hostname HOST </dev/null
-// Dropped at that check: bitcoin.lukechilds.co and electrum.bitaroo.net (self-signed), electrum.jochen-hoenicke.de and
-// electrum1.bluewallet.io (refused connections, as did electrum2 and electrum3 there). mainnet.foundationdevices.com
-// answers with a certificate for mainnet-0.foundation.xyz only, so that is the name dialed now. Old names a user may
-// have saved are moved over: renamedHosts.
+// Dropped at that check: bitcoin.lukechilds.co and electrum.bitaroo.net (self-signed) and electrum.jochen-hoenicke.de
+// (refused connections). mainnet.foundationdevices.com answers with a certificate for mainnet-0.foundation.xyz only, so
+// that is the name dialed now. Old names a user may have saved are moved over: renamedHosts.
+//
+// BlueWallet's server refused connections on 2026-11-26 and was left out. Checked again on 2026-11-29:
+// electrum2.bluewallet.io:443 has a certificate issued for that name and answered server.version and
+// blockchain.headers.subscribe on five tries in a row, so it is built in again. electrum1 and electrum3 serve the same
+// certificate, which does not name them, and nothing listens on 50002 there. BlueWallet's replacement for lukechilds,
+// bitcoin.lu.ke, is self-signed too.
+//
+// The Terms of Service name these servers (src/screens/TermOfService, English and Arabic): keep them in step.
 const defaultPeer = { host: 'electrum.acinq.co', ssl: '50002' };
 const hardcodedPeers = [
   { host: 'mainnet-0.foundation.xyz', ssl: '50002' },
   { host: 'electrum.acinq.co', ssl: '50002' },
   { host: 'electrum.blockstream.info', ssl: '50002' },
+  { host: 'electrum2.bluewallet.io', ssl: '443' },
 ];
 
 // Hosts that used to be built in. Same servers, but their certificates are issued for the new names only (BlueWallet's
-// is issued for electrum2.bluewallet.io alone; it isn't built in here because it couldn't be reached at the check).
+// is issued for electrum2.bluewallet.io alone).
 const renamedHosts = {
   'mainnet.foundationdevices.com': 'mainnet-0.foundation.xyz',
   'electrum1.bluewallet.io': 'electrum2.bluewallet.io',
