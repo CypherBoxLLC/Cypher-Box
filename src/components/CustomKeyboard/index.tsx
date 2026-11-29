@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Image, TouchableOpacity, View } from "react-native"
+import { I18nManager, Image, TouchableOpacity, View } from "react-native";
 import styles from "./styles";
 import GradientTab from "../GradientTab";
 import LinearGradient from "react-native-linear-gradient";
@@ -8,6 +8,7 @@ import { Cancel, Currency, CurrencyWhite, CurrencyEUR, Sats } from "@Cypher/asse
 import { Text } from "@Cypher/component-library";
 import { btc, SATS } from "@Cypher/helpers/coinosHelper";
 import { colors } from "@Cypher/style-guide";
+import { readableTextOn } from "@Cypher/helpers/readableTextOn";
 import loc from "../../../loc";
 
 interface Props {
@@ -49,6 +50,8 @@ interface Props {
 
 export default function CustomKeyBoard({ title, prevSats, disabled, onPress, setSATS, setUSD, setIsSATS, isError, matchedRate, currency = 'USD', colors_ = [colors.pink.extralight, colors.pink.default], buttonColors_, titleColor, isGradient = true, maxBalance, hideMax = false }: Props) {
     const KEYSARRAY = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'MAX', '0'];
+    // White on the pink Lightning pill, black on Bark's white one or the Strike buy screen's grey one.
+    const maxLabelColor = readableTextOn(colors_);
     const [isSats, setIsSats] = useState(true);
     const [sats, setSats] = useState(prevSats || '');
     const currencyBTC = btc(1);
@@ -141,9 +144,9 @@ export default function CustomKeyBoard({ title, prevSats, disabled, onPress, set
                                 <LinearGradient
                                     start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                                     colors={colors_}
-                                    style={styles.maxButton}
+                                    style={[styles.maxButton, I18nManager.isRTL && styles.maxButtonWide]}
                                 >
-                                    <Text bold style={styles.maxText}>{loc.cypherbox.components.custom_keyboard.max}</Text>
+                                    <Text bold numberOfLines={1} style={I18nManager.isRTL ? [styles.maxText, styles.maxTextJoined, { color: maxLabelColor }] : [styles.maxText, { color: maxLabelColor }]}>{loc.cypherbox.components.custom_keyboard.max}</Text>
                                 </LinearGradient>
                             </TouchableOpacity>
                         )

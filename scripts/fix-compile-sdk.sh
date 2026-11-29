@@ -181,28 +181,46 @@ if [ -f "$RNPUSH" ] && ! grep -q "canScheduleExactAlarms" "$RNPUSH"; then
   echo "  Fixed react-native-push-notification: exact-alarm SecurityException (targetSdk 35) -> inexact fallback"
 fi
 
-# react-native-tcp-socket 5.6.2, Android: a TLS socket that checks the certificate
-# (tlsCheckValidity on, the default) checks only that the chain leads to an
-# authority the phone trusts, not who the certificate was issued to, so a valid
-# certificate for ANY other name passes. Electrum connections rely on this check
-# against someone posing as the server (blue_modules/GuardedElectrumClient.js),
-# and a certificate for some other name is free to get. Turn on hostname
-# verification (the certificate's names against the host dialed, as a browser
-# does) before the handshake; skipped with a custom CA (tlsCert), as upstream
-# does in 6.4.3. iOS checks the name already (kCFStreamSSLPeerName).
-# SSLParameters.setEndpointIdentificationAlgorithm needs API 24, our minSdk.
-# Idempotent: guarded on the one-line startHandshake call that the rewrite replaces.
-TCPSOCKET_JAVA="node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java"
-if [ -f "$TCPSOCKET_JAVA" ] && ! grep -q 'setEndpointIdentificationAlgorithm("HTTPS")' "$TCPSOCKET_JAVA"; then
-  if grep -q 'if (isTls) ((SSLSocket) socket)\.startHandshake();' "$TCPSOCKET_JAVA"; then
-    sedi 's|if (isTls) ((SSLSocket) socket)\.startHandshake();|if (isTls) { final SSLSocket sslSocket = (SSLSocket) socket; if (!options.hasKey("tlsCert") \&\& (!options.hasKey("tlsCheckValidity") \|\| options.getBoolean("tlsCheckValidity"))) { final javax.net.ssl.SSLParameters sslParameters = sslSocket.getSSLParameters(); sslParameters.setEndpointIdentificationAlgorithm("HTTPS"); sslSocket.setSSLParameters(sslParameters); } sslSocket.startHandshake(); }|' "$TCPSOCKET_JAVA"
-    if grep -q 'setEndpointIdentificationAlgorithm("HTTPS")' "$TCPSOCKET_JAVA"; then
-      echo "  Fixed react-native-tcp-socket: TLS hostname verification on Android"
+# react-native-tcp-socket 6.4.1, Android. Three changes, applied as one patch
+# (patches/react-native-tcp-socket+6.4.1.patch) because they span several lines.
+#
+# 1. Hostname verification. A TLS socket that validates the certificate checks
+#    only that the chain leads to an authority the phone trusts, not who the
+#    certificate was issued to, so a valid certificate for ANY other name
+#    passes. Electrum connections rely on this check against someone posing as
+#    the server (blue_modules/GuardedElectrumClient.js). The certificate's names
+#    are checked against the host dialed before the handshake, unless the caller
+#    asked for no validation or brought its own CA. iOS checks the name already
+#    (kCFStreamSSLPeerName). SSLParameters.setEndpointIdentificationAlgorithm
+#    needs API 24, our minSdk. This is the same fix BlueWallet carries for 6.4.3.
+# 2. Reading a server's public key. getPeerCertificate() threw for a certificate
+#    with a non-RSA key and left the key out below Android 8. A self-signed
+#    server is recognised by that key (blue_modules/electrumServerIdentity.js),
+#    so it is given for every key type on every Android version.
+# 3. No BouncyCastle. The library used it in one place, to read a TLS client
+#    key, which this app never passes. Its dependency is removed from the
+#    library's build.gradle and that one method refuses instead, so the crypto
+#    library is not in the app at all.
+#
+# Idempotent: skipped once the hostname check is in the file. A patch that no
+# longer applies, or BouncyCastle still being referenced afterwards, is an
+# error: the build must not go out without these.
+TCPSOCKET_DIR="node_modules/react-native-tcp-socket/android"
+TCPSOCKET_JAVA="$TCPSOCKET_DIR/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java"
+TCPSOCKET_PATCH="patches/react-native-tcp-socket+6.4.1.patch"
+if [ -f "$TCPSOCKET_JAVA" ]; then
+  if ! grep -q 'setEndpointIdentificationAlgorithm("HTTPS")' "$TCPSOCKET_JAVA"; then
+    if [ -f "$TCPSOCKET_PATCH" ] && patch --dry-run -s -p1 < "$TCPSOCKET_PATCH" > /dev/null 2>&1; then
+      patch -s -p1 < "$TCPSOCKET_PATCH"
+      echo "  Applied react-native-tcp-socket+6.4.1 patch: hostname verification, public key for every key type, no BouncyCastle"
     else
-      echo "  WARN: react-native-tcp-socket TLS hostname verification did NOT apply; inspect $TCPSOCKET_JAVA"
+      echo "  ERROR: patches/react-native-tcp-socket+6.4.1.patch did not apply; TLS hostname verification on Android is missing"
+      exit 1
     fi
-  else
-    echo "  WARN: react-native-tcp-socket TcpSocketClient.java has no startHandshake line to patch; TLS hostname verification on Android is missing"
+  fi
+  if grep -rq 'org\.bouncycastle' "$TCPSOCKET_DIR/build.gradle" "$TCPSOCKET_DIR/src"; then
+    echo "  ERROR: react-native-tcp-socket still references BouncyCastle after patching"
+    exit 1
   fi
 fi
 

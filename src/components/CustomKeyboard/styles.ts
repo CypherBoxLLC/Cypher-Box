@@ -10,6 +10,8 @@ interface Style {
     invoiceButton: ViewStyle;
     maxButton: ViewStyle;
     maxText: TextStyle;
+    maxButtonWide: ViewStyle;
+    maxTextJoined: TextStyle;
 }
 
 export default StyleSheet.create<Style>({
@@ -82,5 +84,13 @@ export default StyleSheet.create<Style>({
         lineHeight: 18,
         letterSpacing: 0.8,
         includeFontPadding: false,
+    },
+    // The Arabic label is a longer word than "MAX". The pill keeps an explicit width (see above), so
+    // it gets a wider one, and the letter spacing is dropped because it pulls joined letters apart.
+    maxButtonWide: {
+        width: 104,
+    },
+    maxTextJoined: {
+        letterSpacing: 0,
     },
 })

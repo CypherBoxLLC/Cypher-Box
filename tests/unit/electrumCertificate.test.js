@@ -10,18 +10,23 @@
  *
  * The real electrum-client runs here against a TLS server on this machine with a self-signed certificate: the plain
  * client connects to it, the guarded one refuses it, and nothing is sent to a server that did not pass.
+ *
+ * A server with a self-signed certificate can still be used: its public key is what it is known by
+ * (blue_modules/electrumServerIdentity.js). For that the guarded client opens a connection without the check when told
+ * to, shows the server's certificate, and never reconnects such a connection by itself.
  */
 const net = require('net');
 const tls = require('tls');
 
 // tests/setupAfterEnv.js keeps unit suites from building an Electrum client; this one reaches only this machine
 jest.unmock('electrum-client');
-// tests/setup.js stubs react-native-tcp-socket with a keychain look-alike; blue_modules/tls.js needs createConnection
-jest.mock('react-native-tcp-socket', () => ({ createConnection: jest.fn(() => ({ on: () => {} })) }));
+// tests/setup.js stubs react-native-tcp-socket with a keychain look-alike; blue_modules/tls.js needs connectTLS
+jest.mock('react-native-tcp-socket', () => ({ connectTLS: jest.fn(() => ({ on: () => {} })), createConnection: jest.fn() }));
 
 const ElectrumClient = require('electrum-client');
 const GuardedElectrumClient = require('../../blue_modules/GuardedElectrumClient');
 const { isCertificateError, ElectrumCertificateError } = require('../../blue_modules/electrumCertificate');
+const { pubkeyFingerprint } = require('../../blue_modules/electrumServerIdentity');
 const TcpSocket = require('react-native-tcp-socket');
 const rnTls = require('../../blue_modules/tls');
 
@@ -71,9 +76,12 @@ function selfSignedCertificate() {
     .toString('base64')
     .match(/.{1,64}/g)
     .join('\n');
+  const { x, y } = publicKey.export({ format: 'jwk' });
   return {
     key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
     cert: `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`,
+    // the bare public key: for an EC key, the point
+    publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x, 'base64url'), Buffer.from(y, 'base64url')]),
   };
 }
 
@@ -134,9 +142,11 @@ describe("the phone's TLS socket (blue_modules/tls.js)", () => {
     rnTls.connect({ host: 'electrum.example', port: 50002 }, () => {});
     rnTls.connect({ host: 'electrum.example', port: 50002, rejectUnauthorized: true }, () => {});
     rnTls.connect({ host: 'electrum.example', port: 50002, rejectUnauthorized: false }, () => {});
-    const options = TcpSocket.createConnection.mock.calls.map(call => call[0]);
-    expect(options.map(o => o.tlsCheckValidity)).toEqual([true, true, false]);
-    expect(options.every(o => o.tls === true && o.host === 'electrum.example' && o.port === 50002)).toBe(true);
+    // through connectTLS(), whose socket can show the server's certificate
+    const options = TcpSocket.connectTLS.mock.calls.map(call => call[0]);
+    expect(options.map(o => o.rejectUnauthorized)).toEqual([true, true, false]);
+    expect(options.every(o => o.host === 'electrum.example' && o.port === 50002)).toBe(true);
+    expect(TcpSocket.createConnection).not.toHaveBeenCalled();
   });
 });
 
@@ -181,6 +191,112 @@ describe('GuardedElectrumClient over TLS', () => {
     }
   });
 
+  it.each([[undefined], [{}], [{ rejectUnauthorized: true }], [{ rejectUnauthorized: undefined }], [{ rejectUnauthorized: 0 }]])(
+    'only `rejectUnauthorized: false` switches the check off (options: %j)',
+    async options => {
+      const fake = fakeTls();
+      const client = new GuardedElectrumClient(net, fake, 50002, 'electrum.example', 'tls', options);
+      client.onError = () => {};
+      await client.connect();
+      client.close();
+      expect(fake.connect.mock.calls[0][0].rejectUnauthorized).toBe(true);
+    },
+  );
+
+  describe('told the server is known by its key', () => {
+    const unchecked = { rejectUnauthorized: false };
+
+    it('opens the socket without the check, and shows the certificate the server showed', async () => {
+      const fake = fakeTls();
+      const client = new GuardedElectrumClient(net, fake, 50002, 'electrum.example', 'tls', unchecked);
+      client.onError = () => {};
+      // before the socket is open there is nothing to show
+      expect(await client.getPeerCertificate()).toBeNull();
+      await client.connect();
+      // a socket that can't show a certificate
+      expect(await client.getPeerCertificate()).toBeNull();
+      client.conn._socket.getPeerCertificate = async () => ({ pubkey: 'a2V5' });
+      expect(await client.getPeerCertificate()).toEqual({ pubkey: 'a2V5' });
+      client.close();
+
+      expect(fake.connect).toHaveBeenCalledTimes(1);
+      expect(fake.connect.mock.calls[0][0]).toMatchObject({ host: 'electrum.example', port: 50002, rejectUnauthorized: false });
+    });
+
+    it('never reconnects by itself: it closes for good and says so', async () => {
+      jest.useFakeTimers();
+      try {
+        const fake = fakeTls();
+        const client = new GuardedElectrumClient(net, fake, 50002, 'electrum.example', 'tls', unchecked);
+        client.onError = () => {};
+        const refused = jest.fn();
+        client.onReconnectRefused = refused;
+        const connecting = client.initElectrum({ client: 'test', version: '1.4' });
+        connecting.catch(() => {});
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // the server, or the network, closes the connection; electrum-client looks to reconnect a second later
+        client.conn._socket.emit('close');
+        jest.advanceTimersByTime(1500);
+
+        expect(refused).toHaveBeenCalledTimes(1);
+        expect(fake.connect).toHaveBeenCalledTimes(1);
+        expect(client.status).toBe(0);
+        // and stays closed: a request fails at once
+        await expect(client.server_ping()).rejects.toThrow('Connection to server lost');
+      } finally {
+        jest.clearAllTimers();
+        jest.useRealTimers();
+      }
+    });
+
+    it('while a client that checks the certificate reconnects as before, checking again', async () => {
+      jest.useFakeTimers();
+      try {
+        const fake = fakeTls();
+        const client = new GuardedElectrumClient(net, fake, 50002, 'electrum.example', 'tls');
+        client.onError = () => {};
+        const refused = jest.fn();
+        client.onReconnectRefused = refused;
+        // electrum-client drops the promise of its own reconnect; kept here so that closing the client at the end of
+        // the test doesn't leave a rejection nobody handles
+        const initElectrum = client.initElectrum.bind(client);
+        client.initElectrum = (...args) => {
+          const initializing = initElectrum(...args);
+          initializing.catch(() => {});
+          return initializing;
+        };
+        client.initElectrum({ client: 'test', version: '1.4' });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        client.conn._socket.emit('close');
+        jest.advanceTimersByTime(1500);
+
+        expect(refused).not.toHaveBeenCalled();
+        expect(fake.connect).toHaveBeenCalledTimes(2);
+        expect(fake.connect.mock.calls.map(call => call[0].rejectUnauthorized)).toEqual([true, true]);
+        client.close();
+      } finally {
+        jest.clearAllTimers();
+        jest.useRealTimers();
+      }
+    });
+
+    it('over TCP there is no certificate, and the client reconnects as before', async () => {
+      class PlainSocket extends require('events').EventEmitter {
+        setTimeout() {}
+        setEncoding() {}
+        setKeepAlive() {}
+        setNoDelay() {}
+      }
+      const client = new GuardedElectrumClient({ Socket: PlainSocket }, undefined, 50001, 'electrum.example', 'tcp', unchecked);
+      expect(client._unchecked).toBe(false);
+      expect(await client.getPeerCertificate()).toBeNull();
+    });
+  });
+
   it('the plain client asks for no check, which is the hole', async () => {
     const fake = fakeTls();
     const client = new ElectrumClient(net, fake, 50002, 'electrum.example', 'tls');
@@ -196,9 +312,11 @@ describe('against a server with a self-signed certificate', () => {
   let server;
   let port;
   let served = 0;
+  let serverKey;
 
   beforeAll(async () => {
-    const { key, cert } = selfSignedCertificate();
+    const { key, cert, publicKey } = selfSignedCertificate();
+    serverKey = publicKey;
     const parsed = new crypto.X509Certificate(cert);
     expect(parsed.subject).toBe('CN=localhost');
     expect(parsed.subjectAltName).toBe('DNS:localhost, IP Address:127.0.0.1');
@@ -252,5 +370,18 @@ describe('against a server with a self-signed certificate', () => {
     expect(isCertificateError(refused)).toBe(true);
     expect(errors.every(isCertificateError)).toBe(true);
     expect(served).toBe(0);
+  });
+
+  it("told the server is known by its key, the guarded client connects, and the key it shows is the server's", async () => {
+    const client = new GuardedElectrumClient(net, tls, port, 'localhost', 'tls', { rejectUnauthorized: false });
+    client.onError = () => {};
+    await client.connect();
+    const version = await client.server_version('test', '1.4');
+    const certificate = await client.getPeerCertificate();
+    client.close();
+
+    expect(version[0]).toBe('ElectrumX 1.16.0');
+    // what the server is remembered by: the SHA-256 of its bare public key, however the socket wraps it
+    expect(pubkeyFingerprint(certificate.pubkey)).toBe(crypto.createHash('sha256').update(serverKey).digest('hex'));
   });
 });

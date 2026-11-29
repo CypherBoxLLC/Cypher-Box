@@ -4,6 +4,7 @@ import { colors } from '@Cypher/style-guide';
 
 interface Style {
     main: ViewStyle;
+    content: ViewStyle;
     destLabel: TextStyle;
     destInputWrap: ViewStyle;
     destInput: TextStyle;
@@ -28,7 +29,13 @@ interface Style {
 export default StyleSheet.create<Style>({
     main: {
         flex: 1,
+    },
+    // The side padding belongs to the scrolled content, not to the ScrollView itself. On the
+    // ScrollView it pushed everything 16pt to the right in a right-to-left layout, so the
+    // destination field ran off the edge of the screen in Arabic.
+    content: {
         paddingHorizontal: 16,
+        paddingBottom: 12,
     },
     destLabel: {
         color: colors.white,

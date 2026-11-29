@@ -1,0 +1,82 @@
+--- a/node_modules/react-native-tcp-socket/android/build.gradle
++++ b/node_modules/react-native-tcp-socket/android/build.gradle
+@@ -16,7 +16,5 @@
+ dependencies {
+     //noinspection GradleDynamicVersion
+     implementation 'com.facebook.react:react-native:+'  // From node_modules
+-    // Bouncy Castle dependencies
+-    implementation 'org.bouncycastle:bcprov-jdk15to18:1.78.1'
+-    implementation 'org.bouncycastle:bcpkix-jdk15to18:1.78.1'
++    // Cypher Box: BouncyCastle left out. Its one use here was reading a TLS client key, which this app never passes.
+ }
+--- a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/SSLCertificateHelper.java
++++ b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/SSLCertificateHelper.java
+@@ -45,8 +45,6 @@
+ import com.facebook.react.bridge.WritableMap;
+ 
+ 
+-import org.bouncycastle.util.io.pem.PemObject;
+-import org.bouncycastle.util.io.pem.PemReader;
+ import org.json.JSONObject;
+ 
+ 
+@@ -102,15 +100,9 @@
+     }
+     
+     public static PrivateKey getPrivateKeyFromPEM(InputStream keyStream) {
+-        try (PemReader pemReader = new PemReader(new InputStreamReader(keyStream))) {
+-            PemObject pemObject = pemReader.readPemObject();
+-            byte[] pemContent = pemObject.getContent();
+-            PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(pemContent);
+-            KeyFactory keyFactory = KeyFactory.getInstance("RSA");
+-            return keyFactory.generatePrivate(keySpec);
+-        } catch (Exception e) {
+-            throw new RuntimeException("Failed to parse private key from PEM", e);
+-        }
++        // Cypher Box: reading a client key was this library's only use of BouncyCastle, which is left out of the
++        // build (see build.gradle). The app never passes a client key, so this is never reached.
++        throw new UnsupportedOperationException("TLS client keys are not supported in this build");
+     }
+ 
+     /**
+@@ -262,12 +254,14 @@
+                     certDetails.putMap("subject", parseDN(cert.getSubjectDN().getName()));
+                     certDetails.putMap("issuer", parseDN(cert.getIssuerDN().getName()));
+                     certDetails.putBoolean("ca", cert.getBasicConstraints() != -1);
+-                    certDetails.putString("modulus", getModulus(cert));
+-                    certDetails.putInt("bits", getModulusBitLength(cert));
+-                    certDetails.putString("exponent", "0x" + getExponent(cert));
+-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-                        certDetails.putString("pubkey", Base64.getEncoder().encodeToString(cert.getPublicKey().getEncoded()));
++                    // Cypher Box: the modulus and exponent exist for RSA keys only (an EC key threw here), and the
++                    // public key is given on every Android version (java.util.Base64 needs API 26).
++                    if (cert.getPublicKey() instanceof java.security.interfaces.RSAPublicKey) {
++                        certDetails.putString("modulus", getModulus(cert));
++                        certDetails.putInt("bits", getModulusBitLength(cert));
++                        certDetails.putString("exponent", "0x" + getExponent(cert));
+                     }
++                    certDetails.putString("pubkey", android.util.Base64.encodeToString(cert.getPublicKey().getEncoded(), android.util.Base64.NO_WRAP));
+                     certDetails.putString("valid_from", formatDate(cert.getNotBefore()));
+                     certDetails.putString("valid_to", formatDate(cert.getNotAfter()));
+                     certDetails.putString("fingerprint", getFingerprint(cert, "SHA-1"));
+--- a/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
++++ b/node_modules/react-native-tcp-socket/android/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java
+@@ -67,7 +67,17 @@
+         socket.bind(new InetSocketAddress(localInetAddress, localPort));
+         final int connectTimeout = options.hasKey("connectTimeout") ? options.getInt("connectTimeout") : 0; 
+         socket.connect(new InetSocketAddress(remoteInetAddress, port), connectTimeout);
+-        if (socket instanceof SSLSocket) ((SSLSocket) socket).startHandshake();
++        if (socket instanceof SSLSocket) {
++            final SSLSocket sslSocket = (SSLSocket) socket;
++            // Cypher Box: SSLSocket checks the certificate chain only. The name is checked here, unless the caller
++            // asked for no validation or brought its own CA.
++            if (!tlsOptions.hasKey("ca") && (!tlsOptions.hasKey("rejectUnauthorized") || tlsOptions.getBoolean("rejectUnauthorized"))) {
++                final javax.net.ssl.SSLParameters sslParameters = sslSocket.getSSLParameters();
++                sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
++                sslSocket.setSSLParameters(sslParameters);
++            }
++            sslSocket.startHandshake();
++        }
+         startListening();
+     }
+ 

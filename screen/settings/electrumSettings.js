@@ -135,6 +135,9 @@ export default class ElectrumSettings extends Component {
   clearHistory = async () => {
     this.setState({ isLoading: true }, async () => {
       await AsyncStorage.setItem(BlueElectrum.ELECTRUM_SERVER_HISTORY, JSON.stringify([]));
+      // and what is remembered of each server's certificate: every server is then met as new, which is the way back
+      // for one whose certificate was replaced on purpose (the confirmation says so)
+      await BlueElectrum.forgetServerIdentities();
       this.setState({
         serverHistory: [],
         isLoading: false,
@@ -223,7 +226,9 @@ export default class ElectrumSettings extends Component {
             console.log(e);
           }
           triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-          alert(loc.settings.electrum_saved);
+          // a self-signed server was just taken at its word, once: said, so it doesn't happen behind the user's back
+          const byKey = !!sslPort && (await BlueElectrum.isServerRememberedByKey(host, sslPort));
+          alert(byKey ? `${loc.settings.electrum_saved}\n\n${loc.settings.electrum_cert_remembered}` : loc.settings.electrum_saved);
           await this.useSavedServer();
         }
       } catch (error) {
@@ -235,16 +240,25 @@ export default class ElectrumSettings extends Component {
   };
 
   /**
-   * Whether the server answers over the port given, telling the user when it doesn't. A server whose certificate the
-   * phone refuses is not saved: a self-signed one can't be told from someone posing as the server, so the user is
-   * pointed at its TCP port or a certificate from a public authority instead.
+   * Whether the server answers over the port given, telling the user when it doesn't. A server with a self-signed
+   * certificate is saved, and known by its public key from then on (blue_modules/electrumServerIdentity.js). What is
+   * not saved is a server whose certificate is refused where a good one is due: a built-in server, or one that showed a
+   * certificate from a public authority before. A server that shows another key than the one remembered for it is
+   * saved only once the user has said to trust the new one: saving it again is no such say-so by itself, since that is
+   * what someone who can't connect tries first.
+   *
+   * @param trustNewKey the user has just said to trust the key the server shows now
    */
-  testServer = async (host, port, sslPort) => {
+  testServer = async (host, port, sslPort, trustNewKey = false) => {
     let answered = false;
     let message = loc.settings.electrum_error_connect;
     try {
-      answered = await BlueElectrum.testConnection(host, port, sslPort);
+      answered = await BlueElectrum.testConnection(host, port, sslPort, { userChoice: trustNewKey });
     } catch (e) {
+      if (e instanceof BlueElectrum.ServerIdentityError && e.change && !trustNewKey) {
+        if (!(await this.confirmNewCertificate(host, sslPort))) return false;
+        return this.testServer(host, port, sslPort, true);
+      }
       if (!(e instanceof BlueElectrum.ElectrumCertificateError)) throw e;
       message = loc.formatString(loc.settings.electrum_cert_refused_test, { server: `${host}:${sslPort}` });
     }
@@ -253,6 +267,22 @@ export default class ElectrumSettings extends Component {
       alert(message);
     }
     return answered;
+  };
+
+  /** Asks whether to trust the new certificate of a server known by another key. Resolves to the user's answer. */
+  confirmNewCertificate = (host, sslPort) => {
+    triggerHapticFeedback(HapticFeedbackTypes.NotificationWarning);
+    return new Promise(resolve => {
+      Alert.alert(
+        loc.settings.electrum_cert_changed_title,
+        loc.formatString(loc.settings.electrum_cert_changed, { server: `${host}:${sslPort}` }),
+        [
+          { text: loc.settings.electrum_cert_trust, onPress: () => resolve(true), style: 'default' },
+          { text: loc._.cancel, onPress: () => resolve(false), style: 'cancel' },
+        ],
+        { cancelable: false },
+      );
+    });
   };
 
   onBarScanned = value => {

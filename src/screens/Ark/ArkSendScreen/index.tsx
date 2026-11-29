@@ -310,7 +310,7 @@ export default function ArkSendScreen({ route }: Props) {
         <ScreenLayout disableScroll showToolbar isBackButton title={loc.cypherbox.ark.send.title}>
             <ScrollView
                 style={styles.main}
-                contentContainerStyle={{ paddingBottom: 12 }}
+                contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
             >

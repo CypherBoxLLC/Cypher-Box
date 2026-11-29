@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Image, TouchableOpacity, StyleSheet, TextInput, View, Platform, PermissionsAndroid } from "react-native";
+import { TouchableOpacity, TextInput, View, Platform, PermissionsAndroid } from "react-native";
 import Clipboard from "@react-native-clipboard/clipboard";
 import SimpleToast from "react-native-simple-toast";
 import { PERMISSIONS, request } from "react-native-permissions";
@@ -10,16 +10,16 @@ import bolt11 from "bolt11";
 
 import styles from "./styles";
 import loc from "../../../loc";
-import { Input, ScreenLayout, Text } from "@Cypher/component-library";
-import { CustomKeyboard, GradientCard, GradientInput, GradientInputNew } from "@Cypher/components";
+import { ScreenLayout, Text } from "@Cypher/component-library";
+import { CustomKeyboard, GradientInput, GradientInputNew } from "@Cypher/components";
 import { colors, rtl } from "@Cypher/style-guide";
 import { dispatchNavigate } from "@Cypher/helpers";
 import { bitcoinRecommendedFee, getInvoiceByLightening, getMe } from "../../api/coinOSApis";
 import useAuthStore from "@Cypher/stores/authStore";
-import { shortenAddress } from "../ColdStorage";
 import { isLightningRequest } from "@Cypher/helpers/addressDisplay";
 import { emailRegex } from "@Cypher/helpers/regex";
 import { btc, SATS } from "@Cypher/helpers/coinosHelper";
+import { isBitcoinOnchainAddress, normalizeSendDestination } from "@Cypher/helpers/bitcoinAddress";
 
 /**
  * Local BOLT11 decode — extracts the satoshi amount from a pasted
@@ -105,6 +105,11 @@ export default function SendScreen({ navigation, route }: any) {
     const [usd, setUSD] = useState('');
     const [sender, setSender] = useState(info?.to || info?.destination || '');
     const senderRef = useRef<TextInput>(null);
+    // A withdrawal or a fiat-denominated send already knows where it is going.
+    const showDestination = !info?.isWithdrawal && !info?.fiatAmount;
+    // The hint is two lines: what to do, then the kinds of destination accepted. The first is the
+    // field's placeholder, the second sits under the field while it is empty.
+    const [hintTitle, hintKinds] = String(loc.cypherbox.payments.send.paste_destination_hint).split('\n').map(line => line.trim());
 
     console.log('SendScreen info:', JSON.stringify({ matchedRate: info?.matchedRate, currency: info?.currency, receiveType: info?.receiveType }));
     const [convertedRate, setConvertedRate] = useState(0.00);
@@ -112,7 +117,6 @@ export default function SendScreen({ navigation, route }: any) {
     const [recommendedFee, setRecommendedFee] = useState<any>();
     const [selectedFee, setSelectedFee] = useState<number | null>(null);
     const [isScannerActive, setIsScannerActive] = useState(false);
-    const [addressFocused, setAddressFocused] = useState(false);
     const [maxUSD, setMaxUSD] = useState(0);
     // Treat a Lightning invoice that arrives pre-filled via EITHER `to`
     // (scanner / deep-link) or `destination` (paste flow) as a paste, so the
@@ -301,6 +305,15 @@ export default function SendScreen({ navigation, route }: any) {
                 setIsLoading(false);
                 return;
             }
+            // validateAddress goes by the first characters, which is right while someone is still
+            // typing. At this point the address is final, so one that reads as Bitcoin has to decode
+            // as Bitcoin. Stopping here keeps a mistyped address from being carried into the review
+            // as a Liquid one. A username can begin with 1 or 3 as well, and has an @.
+            if (validation.type === 'bitcoin' && !sender.includes('@') && !isBitcoinOnchainAddress(sender)) {
+                SimpleToast.show(loc.cypherbox.payments.send.enter_valid_destination, SimpleToast.LONG);
+                setIsLoading(false);
+                return;
+            }
         }
         if(info?.fiatAmount) {
             dispatchNavigate('ReviewPayment', {
@@ -343,7 +356,7 @@ export default function SendScreen({ navigation, route }: any) {
             } finally {
                 setIsLoading(false);
             }
-        } else if (sender.startsWith('bc')) { //bitcoin onchain
+        } else if (isBitcoinOnchainAddress(sender)) { //bitcoin onchain, any address format
             if (sats == '') {
                 SimpleToast.show(loc.cypherbox.payments.common.enter_amount, SimpleToast.SHORT);
                 setIsLoading(false);
@@ -369,7 +382,7 @@ export default function SendScreen({ navigation, route }: any) {
                     value: sats,
                     converted: usd,
                     isSats: isSats,
-                    to: info?.isWithdrawal ? info?.to : sender,
+                    to: info?.isWithdrawal ? info?.to : normalizeSendDestination(sender),
                     fees: 0,
                     total: info?.total,
                     matchedRate: info?.matchedRate,
@@ -554,6 +567,9 @@ export default function SendScreen({ navigation, route }: any) {
                                 _colors={[colors.pink.extralight, colors.pink.default]}
                                 showTitle={false}
                                 currency={info?.currency}
+                                // With a destination to enter, the amount keeps to its own height so the
+                                // destination sits right under it instead of at the bottom of the screen.
+                                containerStyle={showDestination ? styles.amountBox : undefined}
                             />
 
                             {info?.isWithdrawal && 
@@ -565,23 +581,22 @@ export default function SendScreen({ navigation, route }: any) {
                             }
 
                             {/* <GradientInput isSats={isSats} sats={sats} setSats={setSats} usd={usd} /> */}
-                            {(!info?.isWithdrawal && !info?.fiatAmount) &&
+                            {showDestination &&
                                 <>
                                     {/* <Text h2 style={styles.destination}>Destination</Text> */}
                                     <View style={styles.priceView}>
-                                        {addressFocused || sender?.length == 0 &&
-                                            <Text h4 center onPress={() => senderRef?.current?.focus()} style={StyleSheet.flatten([styles.label])}>{loc.cypherbox.payments.send.paste_destination_hint}</Text>
-                                        }
-                                        {/* <GradientInputNew isSats={isSats} sats={sats} setSats={setSats} usd={usd} title={'Specify  Amount'} /> */}
-
-                                        <GradientCard
-                                            style={styles.main}
-                                            linearStyle={styles.heigth}
-                                            colors_={sender ? [colors.pink.extralight, colors.pink.default] : [colors.gray.thin, colors.gray.thin2]}>
-                                            <Input
+                                        <Text bold style={styles.destLabel}>{loc.cypherbox.payments.send.destination}</Text>
+                                        {/* Paste and Scan sit inside the field, the way the Bark send screen has them,
+                                            in the Lightning account's pink where Bark's are white. */}
+                                        <View style={[styles.destInputWrap, sender.length > 0 && styles.destInputWrapFilled]}>
+                                            <TextInput
                                                 ref={senderRef}
-                                                onChange={newValue => {
-                                                    console.log('newValue: ', newValue)
+                                                // An address reads left to right in every language; the hint follows the app's language.
+                                                style={[styles.destInput, sender.length > 0 && rtl.ltrText]}
+                                                placeholder={hintTitle}
+                                                placeholderTextColor={colors.gray.light}
+                                                value={sender}
+                                                onChangeText={newValue => {
                                                     setSender(newValue);
                                                     // A scanned/pasted Lightning invoice can land in the
                                                     // field directly (e.g. the keyboard's Scan Text)
@@ -590,27 +605,34 @@ export default function SendScreen({ navigation, route }: any) {
                                                     // amount-decode effect below runs and fills the amount.
                                                     if (newValue.trim().toLowerCase().startsWith('ln')) setIsPaste(true);
                                                 }}
-                                                value={!sender.includes('@') && sender.length > 20 ? shortenAddress(sender) : sender}
-                                                textInputStyle={StyleSheet.flatten([styles.senderText, rtl.ltrText])}
-                                                onFocus={() => {
-                                                    setAddressFocused(true);
-                                                }}
-                                                onBlur={() => {
-                                                    setAddressFocused(false);
-                                                }}
+                                                autoCapitalize="none"
+                                                autoCorrect={false}
+                                                spellCheck={false}
+                                                returnKeyType="done"
                                             />
                                             {sender.length > 0 && (
-                                                <TouchableOpacity onPress={() => setSender('')} style={styles.deleteButton}>
-                                                    <Image source={require('../../../img/delete.png')} style={styles.deleteIcon}
-                                                        resizeMode="contain"
-                                                    />
+                                                <TouchableOpacity
+                                                    onPress={() => setSender('')}
+                                                    style={styles.clearBtn}
+                                                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                                    accessibilityRole="button">
+                                                    <Text style={styles.clearBtnText}>✕</Text>
                                                 </TouchableOpacity>
                                             )}
-                                        </GradientCard>
+                                            <TouchableOpacity style={styles.pasteBtn} onPress={handlePaste}>
+                                                <Text bold style={styles.fieldBtnText}>{loc.cypherbox.payments.send.paste}</Text>
+                                            </TouchableOpacity>
+                                            <TouchableOpacity style={styles.scanBtn} onPress={async () => { await requestCameraPermission(); setIsScannerActive(true); }}>
+                                                <Text bold style={styles.fieldBtnText}>{loc.cypherbox.payments.common.scan}</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                        {sender.length === 0 && !!hintKinds && (
+                                            <Text style={styles.destHint}>{hintKinds}</Text>
+                                        )}
                                         {/* The field is one line, so a long address runs past its edge: the whole
                                             address is shown under it. Not for a Lightning invoice or a name@domain. */}
                                         {sender.trim().length > 20 && !sender.includes('@') && !isLightningRequest(sender) && (
-                                            <Text style={[{ color: colors.gray.light, fontSize: 13, lineHeight: 18, marginTop: 8, marginHorizontal: 20, textAlign: 'center' }, rtl.ltrText]}>
+                                            <Text style={[styles.destFull, rtl.ltrText]}>
                                                 {sender.trim()}
                                             </Text>
                                         )}
@@ -619,26 +641,6 @@ export default function SendScreen({ navigation, route }: any) {
                                                 ⚠️ {validateAddress(sender).warning}
                                             </Text>
                                         )}
-                                        <View style={styles.buttonsContainer}>
-                                            <GradientCard
-                                                style={styles.linearGradientInside}
-                                                linearStyle={styles.linearStyle}
-                                                onPress={handlePaste}>
-                                                <View style={styles.insideView}>
-                                                    <Image source={require('../../../img/paste-icon.png')} style={styles.qrimage} resizeMode="contain" />
-                                                    <Text h2>{loc.cypherbox.payments.send.paste}</Text>
-                                                </View>
-                                            </GradientCard>
-                                            <GradientCard
-                                                style={styles.linearGradientInside}
-                                                linearStyle={styles.linearStyle}
-                                                onPress={async () => { await requestCameraPermission(); setIsScannerActive(true); }}>
-                                                <View style={styles.insideView}>
-                                                    <Image source={require('../../../img/scan-qr.png')} style={[styles.qrimage, { width: 35, marginEnd: 5, marginTop: 4 }]} />
-                                                    <Text h2 style={{ paddingRight: 6 }}>{loc.cypherbox.payments.common.scan}</Text>
-                                                </View>
-                                            </GradientCard>
-                                        </View>
                                     </View>
                                 </>
                             }

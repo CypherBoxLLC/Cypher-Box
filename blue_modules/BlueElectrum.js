@@ -10,6 +10,14 @@ const bitcoin = require('bitcoinjs-lib');
 // electrum-client, with every request settling and the server's certificate checked: see GuardedElectrumClient.js
 const ElectrumClient = require('./GuardedElectrumClient');
 const { isCertificateError, ElectrumCertificateError } = require('./electrumCertificate');
+const {
+  ServerIdentityError,
+  validationModes,
+  verifyServerIdentity,
+  saveServerIdentity,
+  forgetServerIdentities,
+  isRememberedByKey,
+} = require('./electrumServerIdentity');
 const reverse = require('buffer-reverse');
 const BigNumber = require('bignumber.js');
 
@@ -52,19 +60,27 @@ const storageKey = 'ELECTRUM_PEERS';
 // The built-in servers. Each connection checks the server's certificate (GuardedElectrumClient), so every one here has a
 // certificate from a public authority issued for the exact name dialed. Checked on 2026-11-26 from a Mac with
 //   openssl s_client -connect HOST:PORT -servername HOST -verify_hostname HOST </dev/null
-// Dropped at that check: bitcoin.lukechilds.co and electrum.bitaroo.net (self-signed), electrum.jochen-hoenicke.de and
-// electrum1.bluewallet.io (refused connections, as did electrum2 and electrum3 there). mainnet.foundationdevices.com
-// answers with a certificate for mainnet-0.foundation.xyz only, so that is the name dialed now. Old names a user may
-// have saved are moved over: renamedHosts.
+// Dropped at that check: bitcoin.lukechilds.co and electrum.bitaroo.net (self-signed) and electrum.jochen-hoenicke.de
+// (refused connections). mainnet.foundationdevices.com answers with a certificate for mainnet-0.foundation.xyz only, so
+// that is the name dialed now. Old names a user may have saved are moved over: renamedHosts.
+//
+// BlueWallet's server refused connections on 2026-11-26 and was left out. Checked again on 2026-11-29:
+// electrum2.bluewallet.io:443 has a certificate issued for that name and answered server.version and
+// blockchain.headers.subscribe on five tries in a row, so it is built in again. electrum1 and electrum3 serve the same
+// certificate, which does not name them, and nothing listens on 50002 there. BlueWallet's replacement for lukechilds,
+// bitcoin.lu.ke, is self-signed too.
+//
+// The Terms of Service name these servers (src/screens/TermOfService, English and Arabic): keep them in step.
 const defaultPeer = { host: 'electrum.acinq.co', ssl: '50002' };
 const hardcodedPeers = [
   { host: 'mainnet-0.foundation.xyz', ssl: '50002' },
   { host: 'electrum.acinq.co', ssl: '50002' },
   { host: 'electrum.blockstream.info', ssl: '50002' },
+  { host: 'electrum2.bluewallet.io', ssl: '443' },
 ];
 
 // Hosts that used to be built in. Same servers, but their certificates are issued for the new names only (BlueWallet's
-// is issued for electrum2.bluewallet.io alone; it isn't built in here because it couldn't be reached at the check).
+// is issued for electrum2.bluewallet.io alone).
 const renamedHosts = {
   'mainnet.foundationdevices.com': 'mainnet-0.foundation.xyz',
   'electrum1.bluewallet.io': 'electrum2.bluewallet.io',
@@ -77,8 +93,25 @@ function canonicalHost(host) {
   return renamedHosts[host.trim().toLowerCase()] || host;
 }
 
-/** @type {ElectrumClient} */
+/** Whether the host is one of the built-in servers: those must show a certificate from a public authority, always. */
+function isBuiltInHost(host) {
+  if (!host) return false;
+  const name = String(canonicalHost(host)).trim().toLowerCase();
+  return hardcodedPeers.some(peer => peer.host === name);
+}
+
+/**
+ * The client whose server is known to be the one meant (electrumServerIdentity.js): the only one anything is asked of.
+ * @type {ElectrumClient}
+ */
 let mainClient;
+// The client of the latest connection attempt, until its server is known to be the one meant. Kept apart from mainClient
+// so that nothing about the wallet is asked of a server before that. Stays after a failed attempt: settings shows it as
+// the server being tried.
+let pendingClient;
+// Counts connection attempts and disconnects: an attempt that comes back to another number has been overtaken, and drops
+// its connection instead of putting it in place.
+let connectionEpoch = 0;
 let mainConnected = false;
 let wasConnectedAtLeastOnce = false;
 let serverName = false;
@@ -110,6 +143,20 @@ async function isDisabled() {
 
 async function setDisabled(disabled = true) {
   return AsyncStorage.setItem(ELECTRUM_CONNECTION_DISABLED, disabled ? '1' : '');
+}
+
+function closeClient(client) {
+  try {
+    if (client && client.close) client.close();
+  } catch (_) {
+    // closed already, or never opened
+  }
+}
+
+/** Closes the connection in use and the one being made. Both stay where they are: settings still names the server. */
+function closeClients() {
+  closeClient(mainClient);
+  closeClient(pendingClient);
 }
 
 async function connectMain() {
@@ -146,72 +193,124 @@ async function connectMain() {
 
   // the server answered but its certificate was refused (GuardedElectrumClient), so nothing was sent to it
   let certificateRefused = false;
-  try {
-    console.log('begin connection:', JSON.stringify(usingPeer));
-    mainClient = new ElectrumClient(global.net, global.tls, usingPeer.ssl || usingPeer.tcp, usingPeer.host, usingPeer.ssl ? 'tls' : 'tcp');
+  // the server shows another key than the one remembered for it: for the user to decide, see presentServerKeyChangeAlert
+  let keyChange = null;
+  const builtIn = isBuiltInHost(usingPeer.host);
+  // The certificate checks to try, in order. A server never met before gets the regular check and, failing that, none
+  // at the socket: its public key is then what it is known by from here on (electrumServerIdentity.js).
+  const modes = usingPeer.ssl ? await validationModes(usingPeer.host, usingPeer.ssl, { builtIn }) : [false];
+  for (const validated of modes) {
+    certificateRefused = false;
+    const epoch = ++connectionEpoch;
+    let client;
+    // the server is the one meant, so whatever fails after that is not for the other check to try
+    let verified = false;
+    try {
+      console.log('begin connection:', JSON.stringify(usingPeer), usingPeer.ssl && !validated ? '(known by its key)' : '');
+      client = new ElectrumClient(global.net, global.tls, usingPeer.ssl || usingPeer.tcp, usingPeer.host, usingPeer.ssl ? 'tls' : 'tcp', {
+        rejectUnauthorized: validated,
+      });
+      pendingClient = client;
+      const thisClient = client;
 
-    mainClient.onError = function (e) {
-      console.log('electrum mainClient.onError():', e.message);
-      if (mainConnected) {
-        // most likely got a timeout from electrum ping. lets reconnect
-        // but only if we were previously connected (mainConnected), otherwise theres other
-        // code which does connection retries
-        mainClient.close();
-        mainConnected = false;
-        // dropping `mainConnected` flag ensures there wont be reconnection race condition if several
-        // errors triggered
-        console.log('reconnecting after socket error');
-        setTimeout(connectMain, usingPeer.host.endsWith('.onion') ? 4000 : 500);
-      }
-    };
-    const ver = await mainClient.initElectrum({ client: 'bluewallet', version: '1.4' });
-    if (ver && ver[0]) {
-      console.log('connected to ', ver);
-      serverName = ver[0];
-      mainConnected = true;
-      wasConnectedAtLeastOnce = true;
-      if (ver[0].startsWith('ElectrumPersonalServer') || ver[0].startsWith('electrs') || ver[0].startsWith('Fulcrum')) {
-        disableBatching = true;
-
-        // exeptions for versions:
-        const [electrumImplementation, electrumVersion] = ver[0].split(' ');
-        switch (electrumImplementation) {
-          case 'electrs':
-            if (semVerToInt(electrumVersion) >= semVerToInt('0.9.0')) {
-              disableBatching = false;
-            }
-            break;
-          case 'electrs-esplora':
-            // its a different one, and it does NOT support batching
-            // nop
-            break;
-          case 'Fulcrum':
-            if (semVerToInt(electrumVersion) >= semVerToInt('1.9.0')) {
-              disableBatching = false;
-            }
-            break;
+      client.onError = function (e) {
+        console.log('electrum mainClient.onError():', e.message);
+        if (mainConnected && mainClient === thisClient) {
+          // most likely got a timeout from electrum ping. lets reconnect
+          // but only if we were previously connected (mainConnected), otherwise theres other
+          // code which does connection retries
+          mainClient.close();
+          mainConnected = false;
+          // dropping `mainConnected` flag ensures there wont be reconnection race condition if several
+          // errors triggered
+          console.log('reconnecting after socket error');
+          setTimeout(connectMain, usingPeer.host.endsWith('.onion') ? 4000 : 500);
         }
+      };
+      // A client opened without the certificate check doesn't reconnect by itself when its socket closes
+      // (GuardedElectrumClient.reconnect): the new socket would be taken for the server unseen. The connection is made
+      // anew here instead, which compares the key again. Whatever mainConnected says by now: a ping that failed in the
+      // meantime (ping(), which the online check calls) has already switched it off, and electrum-client's own
+      // reconnect, which this stands in for, doesn't look at it either. It is enough that this is still the client in
+      // use; had another connection taken its place, there would be nothing to do.
+      client.onReconnectRefused = function () {
+        if (mainClient === thisClient) {
+          mainConnected = false;
+          console.log('reconnecting after the connection closed');
+          setTimeout(connectMain, usingPeer.host.endsWith('.onion') ? 4000 : 500);
+        }
+      };
+      const ver = await client.initElectrum({ client: 'bluewallet', version: '1.4' });
+      // before anything about the wallet is asked: only the client's name and protocol version went out so far
+      if (usingPeer.ssl) await verifyServerIdentity(client, usingPeer.host, usingPeer.ssl, validated, { builtIn });
+      verified = true;
+      if (epoch !== connectionEpoch) {
+        // a disconnect or another attempt came in meanwhile: this connection is not the one wanted any more
+        console.log('connection attempt overtaken:', JSON.stringify(usingPeer));
+        closeClient(client);
+        return;
       }
-      const header = await mainClient.blockchainHeaders_subscribe();
-      if (header && header.height) {
-        latestBlockheight = header.height;
-        latestBlockheightTimestamp = Math.floor(+new Date() / 1000);
+      pendingClient = undefined;
+      mainClient = client;
+      if (ver && ver[0]) {
+        console.log('connected to ', ver);
+        serverName = ver[0];
+        mainConnected = true;
+        wasConnectedAtLeastOnce = true;
+        if (ver[0].startsWith('ElectrumPersonalServer') || ver[0].startsWith('electrs') || ver[0].startsWith('Fulcrum')) {
+          disableBatching = true;
+
+          // exeptions for versions:
+          const [electrumImplementation, electrumVersion] = ver[0].split(' ');
+          switch (electrumImplementation) {
+            case 'electrs':
+              if (semVerToInt(electrumVersion) >= semVerToInt('0.9.0')) {
+                disableBatching = false;
+              }
+              break;
+            case 'electrs-esplora':
+              // its a different one, and it does NOT support batching
+              // nop
+              break;
+            case 'Fulcrum':
+              if (semVerToInt(electrumVersion) >= semVerToInt('1.9.0')) {
+                disableBatching = false;
+              }
+              break;
+          }
+        }
+        const header = await client.blockchainHeaders_subscribe();
+        if (header && header.height) {
+          latestBlockheight = header.height;
+          latestBlockheightTimestamp = Math.floor(+new Date() / 1000);
+        }
+        // AsyncStorage.setItem(storageKey, JSON.stringify(peers));  TODO: refactor
       }
-      // AsyncStorage.setItem(storageKey, JSON.stringify(peers));  TODO: refactor
+    } catch (e) {
+      console.log('bad connection:', JSON.stringify(usingPeer), e);
+      if (client) closeClient(client);
+      if (epoch !== connectionEpoch) return; // overtaken, as above: whoever came in decides what happens next
+      if (mainClient === client) mainConnected = false;
+      if (e instanceof ServerIdentityError) {
+        // nothing the other check or another try could change: the server shows this key until the user decides
+        keyChange = e.change || null;
+        certificateRefused = !e.change;
+        break;
+      }
+      certificateRefused = !!usingPeer.ssl && validated && isCertificateError(e);
     }
-  } catch (e) {
-    mainConnected = false;
-    certificateRefused = !!usingPeer.ssl && isCertificateError(e);
-    console.log('bad connection:', JSON.stringify(usingPeer), e);
+    if (mainConnected || verified) break;
   }
 
   if (!mainConnected) {
     console.log('retry');
     connectionAttempt = connectionAttempt + 1;
-    mainClient.close && mainClient.close();
-    if (certificateRefused && usingSaved) {
-      // the saved server shows the same certificate on every try, so retrying can't help: only the user can act (switch
-      // it to its TCP port, give it a proper certificate, or go back to the built-in servers)
+    closeClients();
+    if (keyChange) {
+      presentServerKeyChangeAlert(usingPeer, keyChange);
+    } else if (certificateRefused && usingSaved) {
+      // the saved server shows the same certificate on every try, so retrying can't help: only the user can act (renew
+      // the certificate, say that it was replaced on purpose, or go back to the built-in servers)
       presentNetworkErrorAlert(usingPeer, true);
     } else if (connectionAttempt >= 5) {
       presentNetworkErrorAlert(usingPeer, certificateRefused);
@@ -285,7 +384,7 @@ async function presentNetworkErrorAlert(usingPeer, certificateRefused = false) {
         text: loc.wallets.list_tryagain,
         onPress: () => {
           connectionAttempt = 0;
-          mainClient.close() && mainClient.close();
+          closeClients();
           setTimeout(connectMain, 500);
         },
         style: 'default',
@@ -293,41 +392,9 @@ async function presentNetworkErrorAlert(usingPeer, certificateRefused = false) {
       {
         text: loc.settings.electrum_reset,
         onPress: () => {
-          Alert.alert(
-            loc.settings.electrum_reset,
-            loc.settings.electrum_reset_to_default,
-            [
-              {
-                text: loc._.cancel,
-                style: 'cancel',
-                onPress: () => { },
-              },
-              {
-                text: loc._.ok,
-                style: 'destructive',
-                onPress: async () => {
-                  await AsyncStorage.setItem(ELECTRUM_HOST, '');
-                  await AsyncStorage.setItem(ELECTRUM_TCP_PORT, '');
-                  await AsyncStorage.setItem(ELECTRUM_SSL_PORT, '');
-                  try {
-                    await DefaultPreference.setName('group.io.cypherbox.btc');
-                    await DefaultPreference.clear(ELECTRUM_HOST);
-                    await DefaultPreference.clear(ELECTRUM_SSL_PORT);
-                    await DefaultPreference.clear(ELECTRUM_TCP_PORT);
-                    WidgetCommunication.reloadAllTimelines();
-                  } catch (e) {
-                    // Must be running on Android
-                    console.log(e);
-                  }
-                  alert(loc.settings.electrum_saved);
-                  setTimeout(connectMain, 500);
-                },
-              },
-            ],
-            { cancelable: true },
-          );
+          confirmResetToDefault();
           connectionAttempt = 0;
-          mainClient.close() && mainClient.close();
+          closeClients();
         },
         style: 'destructive',
       },
@@ -335,7 +402,110 @@ async function presentNetworkErrorAlert(usingPeer, certificateRefused = false) {
         text: loc._.cancel,
         onPress: () => {
           connectionAttempt = 0;
-          mainClient.close() && mainClient.close();
+          closeClients();
+        },
+        style: 'cancel',
+      },
+    ],
+    { cancelable: false },
+  );
+}
+
+/** Asks whether to go back to the built-in servers, and does when the user says so. */
+function confirmResetToDefault() {
+  Alert.alert(
+    loc.settings.electrum_reset,
+    loc.settings.electrum_reset_to_default,
+    [
+      {
+        text: loc._.cancel,
+        style: 'cancel',
+        onPress: () => { },
+      },
+      {
+        text: loc._.ok,
+        style: 'destructive',
+        onPress: async () => {
+          await AsyncStorage.setItem(ELECTRUM_HOST, '');
+          await AsyncStorage.setItem(ELECTRUM_TCP_PORT, '');
+          await AsyncStorage.setItem(ELECTRUM_SSL_PORT, '');
+          try {
+            await DefaultPreference.setName('group.io.cypherbox.btc');
+            await DefaultPreference.clear(ELECTRUM_HOST);
+            await DefaultPreference.clear(ELECTRUM_SSL_PORT);
+            await DefaultPreference.clear(ELECTRUM_TCP_PORT);
+            WidgetCommunication.reloadAllTimelines();
+          } catch (e) {
+            // Must be running on Android
+            console.log(e);
+          }
+          alert(loc.settings.electrum_saved);
+          setTimeout(connectMain, 500);
+        },
+      },
+    ],
+    { cancelable: true },
+  );
+}
+
+// the key change the user is being asked about right now: another attempt that meets the same one meanwhile doesn't put
+// a second alert on top of the first
+let serverKeyChangeShown = null;
+
+/**
+ * A server known by its key shows another one. Either its owner replaced the certificate, or someone on the network is
+ * posing as it, and the app can't tell which: the user is asked. Nothing is asked of the server until then, and no
+ * other try is made, since it would meet the same key.
+ *
+ * @param usingPeer the saved server
+ * @param change {{host: string, port: string, savedPubkey: string, newPubkey: string}} from ServerIdentityError
+ */
+async function presentServerKeyChangeAlert(usingPeer, change) {
+  if (await isDisabled()) return;
+  if (isSigningPhone()) {
+    // as presentNetworkErrorAlert: a phone kept offline to sign with isn't meant to reach the server
+    connectionAttempt = 0;
+    return;
+  }
+  if (hasNoWallets()) {
+    // as presentNetworkErrorAlert: no alert over the first screens, a look again in a while
+    connectionAttempt = 0;
+    setTimeout(connectMain, 15000);
+    return;
+  }
+  const shown = JSON.stringify(change);
+  if (shown === serverKeyChangeShown) return;
+  serverKeyChangeShown = shown;
+  Alert.alert(
+    loc.settings.electrum_cert_changed_title,
+    loc.formatString(loc.settings.electrum_cert_changed, { server: `${usingPeer.host}:${usingPeer.ssl}` }),
+    [
+      {
+        text: loc.settings.electrum_cert_trust,
+        onPress: async () => {
+          serverKeyChangeShown = null;
+          connectionAttempt = 0;
+          await saveServerIdentity(change.host, change.port, change.newPubkey);
+          setTimeout(connectMain, 500);
+        },
+        style: 'default',
+      },
+      {
+        text: loc.settings.electrum_reset,
+        onPress: () => {
+          serverKeyChangeShown = null;
+          connectionAttempt = 0;
+          confirmResetToDefault();
+        },
+        style: 'destructive',
+      },
+      {
+        text: loc._.cancel,
+        onPress: () => {
+          // the server stays as it is, not connected to: the next connection (the app's next start, or the server saved
+          // again in settings) meets the question again, or settles it
+          serverKeyChangeShown = null;
+          connectionAttempt = 0;
         },
         style: 'cancel',
       },
@@ -420,12 +590,15 @@ module.exports.getBalanceByAddress = async function (address) {
 };
 
 module.exports.getConfig = async function () {
-  if (!mainClient) throw new Error('Electrum client is not connected');
+  // the latest attempt while one is under way or has failed, as before it was kept apart from the client in use
+  const client = pendingClient || mainClient;
+  if (!client) throw new Error('Electrum client is not connected');
   return {
-    host: mainClient.host,
-    port: mainClient.port,
+    host: client.host,
+    port: client.port,
     serverName,
-    connected: mainClient.timeLastCall !== 0 && mainClient.status,
+    // a server not yet known to be the one meant is not connected to, whatever its socket says
+    connected: client === mainClient && client.timeLastCall !== 0 && client.status,
   };
 };
 
@@ -1171,20 +1344,19 @@ module.exports.calculateBlockTime = function (height) {
 };
 
 /**
+ * One connection to the server with one certificate check, to see whether it answers and is the server meant.
  *
- * @param host
- * @param tcpPort
- * @param sslPort
- * @returns {Promise<boolean>} Whether provided host:port is a valid electrum server
- * @throws {ElectrumCertificateError} when the server answered but its certificate was refused (GuardedElectrumClient):
- *   unlike a server that's down, that is for the user to put right, so the caller tells them apart
+ * @returns {Promise<{answered: boolean, certificateRefused?: *}>} `certificateRefused`: what the socket said, when the
+ *   server answered but the regular check refused its certificate
+ * @throws {ServerIdentityError} when the server answers but is not the one known under this name
  */
-module.exports.testConnection = async function (host, tcpPort, sslPort) {
-  const client = new ElectrumClient(global.net, global.tls, sslPort || tcpPort, host, sslPort ? 'tls' : 'tcp');
+async function testConnectionOnce(host, tcpPort, sslPort, validated, identityOptions) {
+  const client = new ElectrumClient(global.net, global.tls, sslPort || tcpPort, host, sslPort ? 'tls' : 'tcp', {
+    rejectUnauthorized: validated,
+  });
 
   client.onError = () => { }; // mute
   let timeoutId = false;
-  let certificateRefused = null;
   try {
     const rez = await Promise.race([
       new Promise(resolve => {
@@ -1192,13 +1364,15 @@ module.exports.testConnection = async function (host, tcpPort, sslPort) {
       }),
       client.connect(),
     ]);
-    if (rez === 'timeout') return false;
+    if (rez === 'timeout') return { answered: false };
 
     await client.server_version('2.7.11', '1.4');
     await client.server_ping();
-    return true;
+    if (sslPort) await verifyServerIdentity(client, host, sslPort, validated, identityOptions);
+    return { answered: true };
   } catch (e) {
-    if (sslPort && isCertificateError(e)) certificateRefused = e;
+    if (e instanceof ServerIdentityError) throw e;
+    return { answered: false, certificateRefused: sslPort && validated && isCertificateError(e) ? e : null };
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     // close() ends the socket and then destroys it, and on Android each of those removes the native socket: the second
@@ -1206,6 +1380,39 @@ module.exports.testConnection = async function (host, tcpPort, sslPort) {
     // close() still stops the client's keep-alive and reconnecting.
     client.conn.end = () => {};
     client.close();
+  }
+}
+
+/**
+ * Whether the server answers and is the one meant. Over TLS the certificate gets the regular check (public authority and
+ * name) and, for a server that is not built in and never passed that check, failing it none at the socket: the server
+ * is then known by its public key, remembered the first time and compared ever after (electrumServerIdentity.js).
+ *
+ * @param host
+ * @param tcpPort
+ * @param sslPort
+ * @param options {{userChoice?: boolean}} `userChoice`: the user has said to trust the key this server shows now, so
+ *   it is remembered even when another one was (the settings screen, once it has asked)
+ * @returns {Promise<boolean>} Whether provided host:port is a valid electrum server
+ * @throws {ElectrumCertificateError} when the server answered but its certificate was refused, or can't be read: unlike
+ *   a server that's down, that is for the user to put right, so the caller tells them apart
+ * @throws {ServerIdentityError} when the server shows another key than the one remembered for it (never with
+ *   `userChoice`)
+ */
+module.exports.testConnection = async function (host, tcpPort, sslPort, { userChoice = false } = {}) {
+  const identityOptions = { builtIn: isBuiltInHost(host), userChoice };
+  let certificateRefused = null;
+  for (const validated of sslPort ? await validationModes(host, sslPort, identityOptions) : [false]) {
+    let result;
+    try {
+      result = await testConnectionOnce(host, tcpPort, sslPort, validated, identityOptions);
+    } catch (e) {
+      if (e.change) throw e;
+      certificateRefused = e;
+      break;
+    }
+    if (result.answered) return true;
+    certificateRefused = result.certificateRefused;
   }
 
   if (certificateRefused) throw new ElectrumCertificateError(host, sslPort, certificateRefused);
@@ -1256,7 +1463,9 @@ module.exports.forceDisconnect = () => {
   // nothing is connected after this: with the flag left on, the first socket error of the next connection (a server that
   // refuses, say) would start a reconnect loop of its own on top of connectMain's retries
   mainConnected = false;
-  mainClient.close();
+  // an attempt under way finds another number when it comes back, and drops its connection
+  connectionEpoch++;
+  closeClients();
 };
 
 module.exports.setBatchingDisabled = () => {
@@ -1273,6 +1482,11 @@ module.exports.setDisabled = setDisabled;
 module.exports.hardcodedPeers = hardcodedPeers;
 module.exports.canonicalHost = canonicalHost;
 module.exports.ElectrumCertificateError = ElectrumCertificateError;
+module.exports.ServerIdentityError = ServerIdentityError;
+/** Whether the server over this TLS port is one known by its key: it showed a self-signed certificate when it was met. */
+module.exports.isServerRememberedByKey = (host, sslPort) => isRememberedByKey(host, sslPort);
+/** Forgets what is remembered about every server's certificate, so each is met as new on its next connection. */
+module.exports.forgetServerIdentities = forgetServerIdentities;
 // the public servers the app picks by itself; any other server is one the user typed in, their own node
 module.exports.isPublicServer = host => hardcodedPeers.some(peer => peer.host === canonicalHost(host));
 module.exports.ELECTRUM_HOST = ELECTRUM_HOST;
