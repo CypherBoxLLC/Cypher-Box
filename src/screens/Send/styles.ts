@@ -5,24 +5,25 @@ interface Style {
     container: ViewStyle;
     priceView: ViewStyle;
     keyText: TextStyle;
-    qrimage: ImageStyle;
-    heigth: ViewStyle;
-    main: ViewStyle;
     destination: TextStyle;
-    senderText: TextStyle;
-    label: TextStyle;
     centerText: TextStyle;
     scannerContainer: ViewStyle;
     scannerFooter: ViewStyle;
-    buttonsContainer: ViewStyle;
     btnHeight: ViewStyle;
-    linearGradientInside: ViewStyle;
-    linearStyle: ViewStyle;
-    insideView: ViewStyle;
-    deleteButton: ViewStyle;
-    deleteIcon: ImageStyle;
     inputStyle: ImageStyle;
     btn: ViewStyle;
+    destLabel: TextStyle;
+    destInputWrap: ViewStyle;
+    destInputWrapFilled: ViewStyle;
+    destInput: TextStyle;
+    destFull: TextStyle;
+    destHint: TextStyle;
+    amountBox: ViewStyle;
+    clearBtn: ViewStyle;
+    clearBtnText: TextStyle;
+    pasteBtn: ViewStyle;
+    scanBtn: ViewStyle;
+    fieldBtnText: TextStyle;
 }
 
 export default StyleSheet.create<Style>({
@@ -41,11 +42,6 @@ export default StyleSheet.create<Style>({
         lineHeight: 32,
         fontFamily: 'Lato-Medium',
     },
-    qrimage: {
-        width: 30,
-        height: 30,
-        marginEnd: 10
-    },
     centerText: {
         flex: 1,
         fontSize: 18,
@@ -62,74 +58,17 @@ export default StyleSheet.create<Style>({
         justifyContent: 'space-between',
         padding: 16,
     },
-    heigth: {
-        height: 75
-    },
-    main: {
-        width: '70%',
-        alignSelf: 'center',
-        height: 69,
-    },
     destination: {
         width: '64%',
         alignSelf: 'center',
         marginTop: 16,
     },
-    senderText: {
-        height: 69,
-        fontSize: 20,
-    },
-    label: {
-        position: 'absolute',
-        alignSelf: 'center',
-        zIndex: 1,
-        top: 17
-    },
-    buttonsContainer: {
-        flexDirection: 'row',
-        width: '100%',
-        alignSelf: 'center',
-        alignItems: 'center',
-        justifyContent: 'center',
-        columnGap: 10,
-        marginTop: 20,
-    },
     btnHeight: {
         height: 84
-    },
-    linearGradientInside: {
-        height: 54,
-        width: 120,
-        borderRadius: 8,
-        marginTop: 3,
-    },
-    linearStyle: {
-        height: 54,
-        width: 120,
-        borderRadius: 8,
-    },
-    insideView: {
-        flex: 1,
-        flexDirection: 'row',
-        justifyContent: 'center',
-        alignItems: 'center',
-        backgroundColor: colors.gray.dark,
-        margin: 1,
-        borderRadius: 8,
     },
     inputStyle: {
         width: '100%',
         height: 69,
-    },
-    deleteButton: {
-        position: 'absolute',
-        alignSelf: 'flex-end',
-        top: 22,
-        right: 10
-    },
-    deleteIcon: {
-        width: 50,
-        height: 30,
     },
     btn: {
         // width: 148,
@@ -140,6 +79,86 @@ export default StyleSheet.create<Style>({
         alignItems: 'center',
         justifyContent: 'center',
         alignSelf: 'center',
-    }
+    },
+    // The destination field follows the Bark send screen: a dark field with small Paste and Scan
+    // buttons inside it. Bark's are white; these take the Lightning account's pink.
+    destLabel: {
+        color: colors.white,
+        fontSize: 13,
+        marginTop: 16,
+        marginBottom: 6,
+        marginStart: 4,
+    },
+    destInputWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#1a1a1a',
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#333',
+        paddingHorizontal: 12,
+        height: 64,
+    },
+    destInputWrapFilled: {
+        borderColor: colors.pink.light,
+    },
+    destInput: {
+        flex: 1,
+        color: colors.white,
+        fontSize: 14,
+        paddingVertical: 10,
+    },
+    destHint: {
+        color: colors.gray.light,
+        fontSize: 12,
+        marginTop: 8,
+        textAlign: 'center',
+    },
+    amountBox: {
+        flex: 0,
+    },
+    destFull: {
+        color: colors.gray.light,
+        fontSize: 13,
+        lineHeight: 18,
+        marginTop: 8,
+        marginHorizontal: 4,
+        textAlign: 'center',
+    },
+    clearBtn: {
+        width: 22,
+        height: 22,
+        borderRadius: 11,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#333',
+        marginStart: 6,
+    },
+    clearBtnText: {
+        color: colors.gray.light,
+        fontSize: 11,
+        lineHeight: 14,
+    },
+    pasteBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.pink.light,
+        marginStart: 8,
+    },
+    scanBtn: {
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: colors.pink.light,
+        marginStart: 6,
+    },
+    fieldBtnText: {
+        color: colors.pink.light,
+        fontSize: 12,
+        textTransform: 'uppercase',
+    },
 
 })
