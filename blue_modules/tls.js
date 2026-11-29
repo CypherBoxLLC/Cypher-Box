@@ -12,14 +12,15 @@ import TcpSocket from 'react-native-tcp-socket';
  * @constructor
  */
 function connect(config, callback) {
-  const client = TcpSocket.createConnection(
+  // connectTLS() rather than createConnection({ tls: true }): the socket it returns can show the server's certificate
+  // (getPeerCertificate()), which is what a self-signed server is recognised by (electrumServerIdentity.js)
+  const client = TcpSocket.connectTLS(
     {
       port: config.port,
       host: config.host,
-      tls: true,
       // checked unless the caller says not to, as node's tls.connect() does: the certificate must come from an authority
       // the phone trusts and name the host (on Android the name only with the patch in scripts/fix-compile-sdk.sh)
-      tlsCheckValidity: config.rejectUnauthorized !== false,
+      rejectUnauthorized: config.rejectUnauthorized !== false,
     },
     callback,
   );

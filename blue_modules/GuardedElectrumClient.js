@@ -61,7 +61,44 @@ class GuardedElectrumClient extends ElectrumClient {
   initSocket(protocol, options) {
     super.initSocket(protocol, options);
     this.conn.end = () => {};
-    if (['tls', 'ssl'].includes(protocol || this._protocol)) validateCertificates(this.conn);
+    this._unchecked = false;
+    if (['tls', 'ssl'].includes(protocol || this._protocol)) {
+      // checked unless whoever opens the connection says otherwise, and only `false` says so. The options are the
+      // constructor's on a reconnect, which calls this with none
+      const checked = (options || this._options || {}).rejectUnauthorized !== false;
+      validateCertificates(this.conn, checked);
+      this._unchecked = !checked;
+    }
+  }
+
+  /**
+   * electrum-client reconnects by itself a second after its socket closes. Over a connection opened without the
+   * certificate check, that would take whoever answers the new socket for the server whose key was compared when the
+   * first one opened. So such a client doesn't reconnect: it closes for good and says so (onReconnectRefused, when set),
+   * and whoever opened it connects anew, comparing the key again. Any other client reconnects as before: over TLS its
+   * new socket checks the certificate like the first.
+   */
+  reconnect() {
+    if (this._unchecked) {
+      const refused = this.onReconnectRefused;
+      this.close();
+      if (typeof refused === 'function') refused.call(this);
+      return Promise.resolve();
+    }
+    return super.reconnect();
+  }
+
+  /**
+   * The certificate the server showed, for a connection opened over TLS without the certificate check: what
+   * electrumServerIdentity.js knows a self-signed server by. Null over TCP, before the socket is open, and wherever the
+   * socket can't say (iOS keeps the certificate only when the check is its caller's to make).
+   *
+   * @returns {Promise<{pubkey?: string}|null>}
+   */
+  getPeerCertificate() {
+    const socket = this.conn && this.conn._socket;
+    if (!socket || typeof socket.getPeerCertificate !== 'function') return Promise.resolve(null);
+    return Promise.resolve(socket.getPeerCertificate());
   }
 
   onRecv(chunk) {
@@ -155,14 +192,15 @@ class GuardedElectrumClient extends ElectrumClient {
  * bump (Electrum advisory GHSA-6jp4-8v48-cc5v). With `rejectUnauthorized: true` the certificate must come from an
  * authority the phone trusts and name the host dialed. node checks both. On the phone, blue_modules/tls.js passes the
  * flag to react-native-tcp-socket: iOS checks both; Android checks the chain, and the name once the hostname patch in
- * scripts/fix-compile-sdk.sh is in the build. A self-signed certificate is refused: a server of one's own needs a
- * certificate from a public authority, or its plain TCP port. The wrapper's socket is made inside connect(), so the
- * `tls` it was given is what's replaced here.
+ * scripts/fix-compile-sdk.sh is in the build. A self-signed certificate fails that check. A server that has one is
+ * connected to with `checked` false, where the socket checks nothing: BlueElectrum then compares the server's public key
+ * with the one remembered for it before asking it anything (electrumServerIdentity.js), and only it opens a connection
+ * that way. The wrapper's socket is made inside connect(), so the `tls` it was given is what's replaced here.
  */
-function validateCertificates(wrapper) {
+function validateCertificates(wrapper, checked = true) {
   const tls = wrapper._tls;
   wrapper._tls = {
-    connect: (config, callback) => tls.connect({ ...config, rejectUnauthorized: true }, callback),
+    connect: (config, callback) => tls.connect({ ...config, rejectUnauthorized: checked !== false }, callback),
   };
 }
 
