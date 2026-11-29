@@ -205,18 +205,26 @@ fi
 # Idempotent: skipped once the hostname check is in the file. A patch that no
 # longer applies, or BouncyCastle still being referenced afterwards, is an
 # error: the build must not go out without these.
+#
+# Applied with scripts/apply-unified-patch.js, NOT the `patch` program: the
+# pinned release build container (Dockerfile.build) does not have `patch`, and
+# this is a patch the Android build may not go without. node is there wherever
+# this script runs, since npm runs it.
 TCPSOCKET_DIR="node_modules/react-native-tcp-socket/android"
 TCPSOCKET_JAVA="$TCPSOCKET_DIR/src/main/java/com/asterinet/react/tcpsocket/TcpSocketClient.java"
 TCPSOCKET_PATCH="patches/react-native-tcp-socket+6.4.1.patch"
 if [ -f "$TCPSOCKET_JAVA" ]; then
   if ! grep -q 'setEndpointIdentificationAlgorithm("HTTPS")' "$TCPSOCKET_JAVA"; then
-    if [ -f "$TCPSOCKET_PATCH" ] && patch --dry-run -s -p1 < "$TCPSOCKET_PATCH" > /dev/null 2>&1; then
-      patch -s -p1 < "$TCPSOCKET_PATCH"
+    if [ -f "$TCPSOCKET_PATCH" ] && node scripts/apply-unified-patch.js "$TCPSOCKET_PATCH"; then
       echo "  Applied react-native-tcp-socket+6.4.1 patch: hostname verification, public key for every key type, no BouncyCastle"
     else
       echo "  ERROR: patches/react-native-tcp-socket+6.4.1.patch did not apply; TLS hostname verification on Android is missing"
       exit 1
     fi
+  fi
+  if ! grep -q 'setEndpointIdentificationAlgorithm("HTTPS")' "$TCPSOCKET_JAVA"; then
+    echo "  ERROR: react-native-tcp-socket has no TLS hostname verification after patching"
+    exit 1
   fi
   if grep -rq 'org\.bouncycastle' "$TCPSOCKET_DIR/build.gradle" "$TCPSOCKET_DIR/src"; then
     echo "  ERROR: react-native-tcp-socket still references BouncyCastle after patching"
