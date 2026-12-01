@@ -12,6 +12,11 @@ every upload, and tag the commit `tf-<version>-b<build>`.
 |------:|---------|--------|------------|--------|-------|
 | 15 | 0.0.10 | `50a0ced` | 2026-06-06 | `bark-0.6.3-upgrade` | bark 0.6.3 upgrade + ark->LN swap fixes; hot-vault orphan auto-adopt |
 | 26 | 0.1.13 | `fcf73f8` | 2026-11-18 | `release/v0.1.13` | Offline Seed-Signing mode (dice seeds, SeedQR, multisig co-signer), expired Bark capsule recovery, Arabic, security fixes; same commit as Android `v0.1.13-vc44` (`v0.1.13-vc45` adds only the Android portrait-feature fix) |
+| 27 | 0.1.14 | not recorded | 2026-11-27 | not recorded | Archived by hand in Xcode, which records no commit. The repo's bump to build 27 is `3cc0eb0` |
+| 28 | 0.1.15 | not recorded | 2026-11-29 | not recorded | Archived by hand in Xcode, which records no commit. The repo's bump to build 28 is `5eb051a`. Replaced by 29 the same day |
+| 29 | 0.1.15 | `6eb2d58` | 2026-11-29 | `integration/v0.1.15` | TestFlight only, never submitted to App Review. Electrum server certificate checks (#411) |
+| 30 | 0.1.16 | `ebac186` | 2026-12-01 | `integration/v0.1.16` (merged as `0635fac`) | App Store build, `without-strike` flavor (see "iOS build flavors"). First archive made with `scripts/ios-archive.sh` |
+| 31 | 0.1.16 | `ebac186` | 2026-12-01 | `integration/v0.1.16` (merged as `0635fac`) | TestFlight build, `with-strike` flavor. Same commit and JS bundle as 30 |
 
 Builds before 15 (including 0.0.10 (12) and (14), seen in a user report) predate
 this log and were uploaded without committing the build number, so their commits
