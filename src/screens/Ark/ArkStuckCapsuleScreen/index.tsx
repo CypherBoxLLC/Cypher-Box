@@ -18,6 +18,7 @@ import {
 } from "@Cypher/services/ark";
 import { estimateSwapFee, listLightningSwapProviders, swap } from "@Cypher/services/lightningSwap";
 import useRegionGate from "@Cypher/custom-hooks/useRegionGate";
+import { isStrikeInBuild } from "@Cypher/services/buildFlavor";
 import useAuthStore from "@Cypher/stores/authStore";
 import { colors, rtl } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../../blue_modules/storage-context";
@@ -254,7 +255,8 @@ export default function ArkStuckCapsuleScreen() {
 
     const accent = colors.ark?.light ?? colors.pink.default;
     const options: { key: Dest; label: string; disabled: boolean }[] = [
-        { key: "strike", label: "Strike", disabled: !swapAvail.strike },
+        // Not offered, even greyed out, in a build made without the Strike rail.
+        ...(isStrikeInBuild() ? [{ key: "strike" as Dest, label: "Strike", disabled: !swapAvail.strike }] : []),
         { key: "coinos", label: "Coinos", disabled: !swapAvail.coinos },
         { key: "hot", label: loc.cypherbox.ark.stuck_capsule.option_hot_vault, disabled: !walletID },
         { key: "cold", label: loc.cypherbox.ark.stuck_capsule.option_cold_vault, disabled: !coldStorageWalletID },

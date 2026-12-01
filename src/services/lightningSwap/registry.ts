@@ -15,6 +15,7 @@ import type {
     LightningSwapProviderId,
 } from './types';
 import { ProviderUnavailableError } from './types';
+import { railsInBuild } from '@Cypher/services/buildFlavor';
 
 // Registry lives at module scope rather than inside a class because the
 // provider list is conceptually a singleton — there is exactly one
@@ -64,7 +65,9 @@ export function require(id: LightningSwapProviderId): LightningSwapProvider {
  * users can see what they could connect.
  */
 export function list(): readonly LightningSwapProvider[] {
-    return Array.from(providers.values());
+    // A build made without the Strike rail (services/buildFlavor) has no
+    // Strike to connect, so there is no tile to show for it, disabled or not.
+    return railsInBuild(Array.from(providers.values()));
 }
 
 /**

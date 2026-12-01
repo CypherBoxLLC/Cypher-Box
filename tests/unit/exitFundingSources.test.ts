@@ -6,6 +6,11 @@
  * Cold Vault is always last because it needs a hardware signing round-trip.
  */
 
+// These cases are a build made with the Strike rail (services/buildFlavor),
+// which lists Strike. The build made without it leaves Strike out of the
+// list: see strikeListsWithoutRail.test.ts.
+jest.mock('../../src/services/buildFlavor', () => ({ __esModule: true, isStrikeInBuild: () => true }));
+
 import {
     MIN_USEFUL_FUNDING_SATS,
     buildExitFundingSources,

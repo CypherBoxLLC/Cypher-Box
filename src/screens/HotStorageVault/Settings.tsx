@@ -40,6 +40,7 @@ import DeeplinkSchemaMatch from "../../../class/deeplink-schema-match";
 import useImportTransaction from "./useImportTransaction";
 import { startSigning } from "../SignOnce/start";
 import { getBuildNumber, getVersion } from "react-native-device-info";
+import { buildFlavorTag } from "@Cypher/services/buildFlavor";
 
 // `header` is for a signing phone's home, where this is the whole screen: the signer goes above the rows, and the
 // screen scrolls
@@ -656,7 +657,7 @@ export default function Settings({wallet, to, matchedRate, toStrike, header}: an
                             {/* compared between the two phones when one of them only signs */}
                             <View style={styles.typeView}>
                                 <Text bold style={styles.typeText}>{loc.cypherbox.vault.storage_vault.settings.app_version}</Text>
-                                <Text h3>{`${getVersion()} (build ${getBuildNumber()})`}</Text>
+                                <Text h3>{`${getVersion()} (build ${getBuildNumber()})${buildFlavorTag()}`}</Text>
                             </View>
                             {isAdvancedModeEnabledRender && (
                                 <>

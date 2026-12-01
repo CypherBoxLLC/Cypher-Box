@@ -24,6 +24,7 @@
  */
 
 import loc from '../../../loc';
+import { isStrikeInBuild } from '../buildFlavor';
 
 export type ExitFundingSourceId = 'coinos' | 'strike' | 'hot-vault' | 'cold-vault';
 
@@ -113,7 +114,10 @@ export function buildExitFundingSources(
 ): ExitFundingSource[] {
     return [
         custodial('coinos', 'CoinOS', state.coinos),
-        custodial('strike', 'Strike', state.strike),
+        // Not listed at all in a build made without the Strike rail
+        // (services/buildFlavor): "not connected" would point at a wallet
+        // this build cannot connect.
+        ...(isStrikeInBuild() ? [custodial('strike', 'Strike', state.strike)] : []),
         vault('hot-vault', loc.cypherbox.services.exit_funding_sources.hot_vault, state.hotVault),
         vault('cold-vault', loc.cypherbox.services.exit_funding_sources.cold_vault, state.coldVault, { slow: true }),
     ];
