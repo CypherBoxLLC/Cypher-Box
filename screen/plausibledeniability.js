@@ -11,6 +11,7 @@ import Button from '../components/Button';
 import triggerHapticFeedback, { HapticFeedbackTypes } from '../blue_modules/hapticFeedback';
 import SafeArea from '../components/SafeArea';
 import useAuthStore from '@Cypher/stores/authStore';
+import { strikeCopy } from '@Cypher/services/buildFlavor';
 const prompt = require('../helpers/prompt');
 
 const PlausibleDeniability = ({navigation}) => {
@@ -75,7 +76,7 @@ const PlausibleDeniability = ({navigation}) => {
 
           <BlueText />
 
-          <BlueText>{loc.plausibledeniability.help2}</BlueText>
+          <BlueText>{strikeCopy(loc.plausibledeniability.help2, loc.plausibledeniability.help2_no_strike)}</BlueText>
 
           <BlueSpacing20 />
 

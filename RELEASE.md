@@ -17,6 +17,64 @@ Builds before 15 (including 0.0.10 (12) and (14), seen in a user report) predate
 this log and were uploaded without committing the build number, so their commits
 can't be recovered. Closing that gap is exactly why this log exists.
 
+## iOS build flavors
+
+The iOS app is archived in two flavors from the same commit. The flavor is the
+`CYPHER_STRIKE_RAIL` build setting, written into the app's `Info.plist` as
+`CypherStrikeRail` when the archive is made. Nothing in the app changes it
+afterwards.
+
+| Flavor | Strike rail | Build number | Goes to |
+|---|---|---|---|
+| `without-strike` | not in the build | the project's `CURRENT_PROJECT_VERSION` | App Store |
+| `with-strike` | in the build, shown where the region gate allows it | that number plus one | TestFlight |
+
+Since the two share a version, a release takes two build numbers: bump
+`CURRENT_PROJECT_VERSION` by two each release.
+
+From a clean checkout of the release commit (the script refuses to run with
+uncommitted changes to tracked files), with `pod install` done:
+
+1. `scripts/ios-archive.sh without-strike`
+2. `scripts/ios-archive.sh with-strike`
+3. Check the two archives. The paths are printed by steps 1 and 2:
+
+   ```
+   scripts/ios-build-flavor.sh <without-strike .xcarchive> <with-strike .xcarchive>
+   ```
+
+   It must show `flavor: without-strike` on the lower build number,
+   `flavor: with-strike` on the higher one, `same commit: yes` and
+   `same js bundle: yes`. The same command reads an exported `.ipa`.
+4. Xcode > Window > Organizer lists both, told apart by build number and by the
+   description (`without-strike` or `with-strike`). Upload the lower build
+   number first, then the higher one.
+5. In App Store Connect, the build attached to the App Store version is the
+   `without-strike` one. TestFlight groups get the `with-strike` one.
+6. Add a Build log row for each, naming its flavor.
+
+Notes:
+
+- **A TestFlight build always comes from `scripts/ios-archive.sh with-strike`.**
+  The Release configuration has no marker, so Product > Archive in Xcode makes
+  the `without-strike` flavor, with the project's build number. If an archive
+  made that way is uploaded to TestFlight, Strike is gone for every tester, and
+  their saved Strike session is signed out the first time the build starts.
+  They have to sign in to Strike again on the next `with-strike` build. So run
+  `scripts/ios-build-flavor.sh` on every archive before it is uploaded.
+- Only the script, or `CYPHER_STRIKE_RAIL = enabled` in the target's build
+  settings, makes `with-strike`. An archive made in Xcode has no recorded
+  commit.
+- The Debug configuration sets `CYPHER_STRIKE_RAIL = enabled`, so development
+  builds carry the rail. To run a Debug build without it, pass
+  `CYPHER_STRIKE_RAIL=` to `xcodebuild`.
+- On a phone, a vault's Settings shows the flavor on the "App version" row:
+  `+ Strike` after the build number in the `with-strike` flavor, nothing in the
+  other.
+- To put the rail back in the App Store build, submit the `with-strike`
+  archive. No code changes.
+- Android has one flavor and does not read the setting.
+
 ## Apple
 
 - test the build on a real device. It is imperative that you run selftest and it gives you OK

@@ -1,6 +1,7 @@
 import { create, GetState, SetState } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { isSeedSignerLocked, lockSeedSigner } from "@Cypher/services/seedSignerLock";
+import { isStrikeInBuild } from "@Cypher/services/buildFlavor";
 import { authPersistStorage, enableAuthWrites } from "./authPersistStorage";
 import type { ArkBalanceSummary, ArkLightningReceiveView, ArkVtxoView } from "@Cypher/services/ark";
 import { legacyArkOffDeviceBackupAt, nextOffDeviceBackupState } from "@Cypher/services/ark/backupCoverage";
@@ -1217,6 +1218,39 @@ const createAuthStore = (
         }),
 });
 
+/** Set by `merge` when it signed a saved Strike session out; read once the load finishes. */
+let strikeSessionDroppedAtLoad = false;
+
+/**
+ * True when the saved state still holds a Strike session (or what is left
+ * of one) from a version that had the rail.
+ */
+function hasSavedStrikeSession(state: Partial<AuthStateType> | undefined): boolean {
+    if (!state) return false;
+    return Boolean(state.isStrikeAuth || state.strikeToken || state.strikeMe || state.strikeUser)
+        || (Array.isArray(state.allBTCWallets) && state.allBTCWallets.includes('STRIKE'));
+}
+
+/**
+ * The saved state with its Strike session signed out: the same fields
+ * `clearStrikeAuth` resets, with the same two kept (reserveStrikeAmount and
+ * withdrawStrikeThreshold are the user's preferences, not the session).
+ */
+function withoutStrikeSession(state: Partial<AuthStateType>): Partial<AuthStateType> {
+    return {
+        ...state,
+        strikeMe: null,
+        strikeUser: null,
+        strikeCurrency: 'USD',
+        strikeToken: null,
+        matchedRateStrike: 0,
+        isStrikeAuth: false,
+        ...(Array.isArray(state.allBTCWallets)
+            ? { allBTCWallets: state.allBTCWallets.filter(wallet => wallet !== 'STRIKE') }
+            : {}),
+    };
+}
+
 const useAuthStore = create<AuthStateType>()(
     persist(createAuthStore, {
         name: 'Auth',
@@ -1228,8 +1262,16 @@ const useAuthStore = create<AuthStateType>()(
         // succeeded. On the error path (key unreadable) `error` is set, zustand
         // leaves the store at its default without writing, and startAuthHydration
         // retries on the next foreground.
-        onRehydrateStorage: () => (_state, error) => {
-            if (!error) enableAuthWrites();
+        onRehydrateStorage: () => (state, error) => {
+            if (error) return;
+            const savedStrikeSession = strikeSessionDroppedAtLoad;
+            strikeSessionDroppedAtLoad = false;
+            enableAuthWrites();
+            // A build made without the Strike rail (services/buildFlavor)
+            // loaded a session an earlier version saved. `merge` below kept
+            // it out of the running app; this write takes it out of storage
+            // too, token included.
+            if (savedStrikeSession) state?.clearStrikeAuth();
         },
         // v1: invalidate the persisted Strike OAuth token + auth slice so
         // any token captured by the prior console.log/Bugsnag-breadcrumb
@@ -1240,7 +1282,15 @@ const useAuthStore = create<AuthStateType>()(
         version: 1,
         // the lock decides signing mode, whatever was saved before it existed
         merge: (persistedState, currentState) => {
-            const persisted = (persistedState ?? {}) as Partial<AuthStateType>;
+            let persisted = (persistedState ?? {}) as Partial<AuthStateType>;
+            // A build made without the Strike rail has no Strike card, no
+            // sign-in and no sign-out button, so a session saved by a version
+            // that had the rail is signed out here, before any screen can
+            // read it. The balance is with Strike and is not touched.
+            if (!isStrikeInBuild() && hasSavedStrikeSession(persisted)) {
+                persisted = withoutStrikeSession(persisted);
+                strikeSessionDroppedAtLoad = true;
+            }
             return {
                 ...currentState,
                 ...persisted,

@@ -7,6 +7,10 @@
  * combines the phone's language, SIM and network country instead; those
  * cases live in androidRegionGate.test.ts. Both gates fail CLOSED when
  * nothing can be read.
+ *
+ * The iOS cases here are a build made with the Strike rail, which is what
+ * the native module's `strikeRail: 'enabled'` says. A build made without it
+ * has no Strike in any country: see buildFlavor.test.ts.
  */
 
 export {};
@@ -24,7 +28,7 @@ function loadGate({ os, storefront, refreshed, region = null }: Setup) {
     jest.resetModules();
     const CypherStorefront = storefront === undefined
         ? undefined
-        : { countryCode: storefront, getCountryCode: async () => refreshed ?? storefront };
+        : { countryCode: storefront, getCountryCode: async () => refreshed ?? storefront, strikeRail: 'enabled' };
     jest.doMock('react-native', () => ({
         Platform: { OS: os },
         NativeModules: { CypherStorefront },

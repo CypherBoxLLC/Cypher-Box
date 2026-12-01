@@ -13,6 +13,7 @@ import { selectCapsules, withoutFrozen } from "@Cypher/helpers/capsuleSelection"
 import { CapsuleSpendError, capsulesBeyondNeed, describeBuiltSpend, normalizeDestination, planCapsuleSpend, SpendMode, typedAmountSats } from "@Cypher/helpers/capsuleSpend";
 import { offersChangeSweep, reviewLabels, vaultSendKind } from "@Cypher/helpers/vaultSendKind";
 import { isCoinosAllowed, isStrikeAllowed } from "@Cypher/services/featureFlags";
+import { isStrikeInBuild, strikeCopy } from "@Cypher/services/buildFlavor";
 import Clipboard from '@react-native-clipboard/clipboard'
 import loc, { formatBalance, formatBalanceWithoutSuffix } from "../../../loc";
 import safetyErrorText from "../../helpers/safetyErrorText";
@@ -1238,6 +1239,9 @@ export default function ColdStorage({ route, navigation }: Props) {
                                       ]}
                                     >
                                       {data?.filter((item) => {
+                                        // No Strike card, greyed or not, in a build made
+                                        // without the Strike rail (services/buildFlavor).
+                                        if (item.id === 1 && !isStrikeInBuild()) return false;
                                         // When a single destination was committed upstream
                                         // (e.g. the home Top-up flow, where the account is
                                         // chosen on the prior screen, so only one of
@@ -1448,7 +1452,7 @@ export default function ColdStorage({ route, navigation }: Props) {
                                         value={useLightningBridge}
                                         onValueChange={(v) => {
                                             if (v && !isStrikeAuth && !isAuth) {
-                                                Alert.alert('Lightning Account Required', 'Please unlock a Lightning account (Strike or Coinos) to use this feature.');
+                                                Alert.alert('Lightning Account Required', strikeCopy('Please unlock a Lightning account (Strike or Coinos) to use this feature.', 'Please unlock a Lightning account (Coinos) to use this feature.'));
                                                 return;
                                             }
                                             setUseLightningBridge(v);

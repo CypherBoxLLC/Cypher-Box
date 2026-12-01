@@ -26,7 +26,7 @@ function loadGate({ os, storefront, refreshed }: Setup) {
     jest.resetModules();
     const CypherStorefront = storefront === undefined
         ? undefined
-        : { countryCode: storefront, getCountryCode: async () => refreshed ?? storefront };
+        : { countryCode: storefront, getCountryCode: async () => refreshed ?? storefront, strikeRail: 'enabled' };
     jest.doMock('react-native', () => ({
         Platform: { OS: os },
         NativeModules: { CypherStorefront },
@@ -130,7 +130,7 @@ describe('keeping the iOS storefront current after launch', () => {
         });
         jest.doMock('react-native', () => ({
             Platform: { OS: os },
-            NativeModules: { CypherStorefront: { countryCode: storefront, getCountryCode } },
+            NativeModules: { CypherStorefront: { countryCode: storefront, getCountryCode, strikeRail: 'enabled' } },
             AppState: { addEventListener },
         }));
         jest.doMock('react-native-localize', () => ({
