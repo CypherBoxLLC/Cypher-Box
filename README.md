@@ -134,6 +134,7 @@ npx react-native run-ios
 * ✅ Bark SDK upgrade (bark 0.6.1): capsules stay spendable while refreshing, dust consolidation, safer exit
 * ✅ 0.1.13: Offline Seed-Signing mode (dice seeds, SeedQR, multisig co-signer), expired Bark capsule recovery, Arabic
 * ✅ 0.1.14: Electrum fake-transaction fix (verified Accelerate) and TLS certificate checking, Hot Vault keychain hardening, Bark SDK 0.9 (`@secondts/bark-react-native` 0.28) with a safer Emergency Exit, capsule labels
+* ✅ 0.1.15: self-signed Electrum servers again, remembered by their key, and a fourth built-in server; Paste and Scan inside the Lightning send field; sends to 1... and 3... addresses from a Lightning account; Arabic layout fixes
 * ⏳ **Pre-signed emergency exits** and coin-selection fixes in exits (bark upstream)
 * ⏳ **French translation**
 * ⏳ Coin flips and 20-sided dice for seeds, back once fully tested
