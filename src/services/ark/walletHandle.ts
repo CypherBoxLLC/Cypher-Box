@@ -18,6 +18,7 @@ import { arkDatadirHasWallet, deleteArkDatadir, ensureArkDatadir } from './datad
 import { ensureBackgroundArkSeed, recordSavedSeedConsent } from './backgroundKeychain';
 import { resolveArkSeedForRestore } from './seedResolve';
 import { ARK_VAULT_EXISTS } from './createErrors';
+import { scanArkOnchainAfterSeedRestore } from './onchainRestoreScan';
 
 const KEYCHAIN_SERVICE = 'ark-seed-phrase';
 
@@ -437,6 +438,11 @@ export async function createArkWallet(
         } catch (repErr) {
             console.warn('[Ark recover] recoveryReport() threw:', repErr);
         }
+        // The recovery above rebuilds VTXOs only. The on-chain wallet's coins
+        // (the exit fee reserve, deposits too small to board) need their own
+        // one-time scan, or they stay hidden on a restored vault. Best-effort,
+        // never throws; see onchainRestoreScan.ts.
+        await scanArkOnchainAfterSeedRestore(onchainHandle);
     }
     startWatcher();
     // Onchain wallet was created + pinned at open above (bark 0.15.0), so no
