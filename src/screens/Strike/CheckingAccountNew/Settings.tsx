@@ -46,6 +46,7 @@ import {
   describeExitExclusion,
   estimateExitFeeConvert,
   getLastExitFeeDeadlineHeight,
+  arkOnchainRecoverBlockedMessage,
   estimateArkOnchainRecover,
   recoverArkOnchainBoard,
   fetchArkExitVtxos,
@@ -1141,6 +1142,10 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
   const [reserveTargetInput, setReserveTargetInput] = useState('');
 
   const onchainReserveSats: number = arkBalanceDetail?.onchainBoardingSats ?? 0;
+  // Top-ups sent but not yet confirmed. They do not count toward the reserve
+  // until they confirm, but the card says they are on the way, so a user who
+  // just tapped Add more does not see nothing happen and send again.
+  const onchainConfirmingSats: number = arkBalanceDetail?.onchainConfirmingSats ?? 0;
   // An exit the user did not start (bark 0.9.0 force-exit scan). It runs with
   // the exit flag DOWN so the rest of the wallet keeps working (services/ark/
   // forcedExit.ts), so the status panel has to key on the capsules themselves.
@@ -1467,7 +1472,7 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
   };
 
   // Release (recover) the on-chain fee funds back to the user's Hot Vault.
-  // Replaces the old Capsules "recover" banner — same recoverArkOnchainBoard
+  // Replaces the old Capsules "recover" banner: same recoverArkOnchainBoard
   // flow, surfaced here so the Vault tab is the single home for the on-chain
   // wallet. Un-arms the reserve on success since the funds are leaving.
   const doRecoverOnchain = async () => {
@@ -1478,21 +1483,7 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
       Alert.alert(loc.cypherbox.strike.ark_exit.no_hot_vault_title, loc.cypherbox.strike.ark_exit.no_hot_vault_message);
       return;
     }
-    let est;
-    try {
-      est = await estimateArkOnchainRecover(onchainReserveSats);
-    } catch {
-      Alert.alert(loc.cypherbox.strike.ark_exit.release_unavailable_title, loc.cypherbox.strike.ark_exit.release_unavailable_message);
-      return;
-    }
-    if (est.confirmedSats <= 0) {
-      SimpleToast.show(loc.cypherbox.strike.ark_exit.nothing_to_release_now, SimpleToast.SHORT);
-      return;
-    }
-    if (!est.economical) {
-      Alert.alert(loc.cypherbox.strike.ark_exit.too_small_to_release_title, loc.cypherbox.strike.ark_exit.too_small_to_release_message);
-      return;
-    }
+    // Destination first: the fee depends on the output it pays.
     let destAddress: string;
     try {
       destAddress = hotVault._getInternalAddressByIndex(hotVault.getNextFreeChangeAddressIndex());
@@ -1504,16 +1495,43 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
       Alert.alert(loc.cypherbox.strike.ark_exit.no_hot_vault_address_title, loc.cypherbox.strike.ark_exit.no_hot_vault_address_message);
       return;
     }
+    let est;
+    try {
+      est = await estimateArkOnchainRecover(onchainReserveSats, destAddress);
+    } catch {
+      Alert.alert(loc.cypherbox.strike.ark_exit.release_unavailable_title, loc.cypherbox.strike.ark_exit.release_unavailable_message);
+      return;
+    }
+    if (est.confirmedSats <= 0) {
+      SimpleToast.show(loc.cypherbox.strike.ark_exit.nothing_to_release_now, SimpleToast.SHORT);
+      return;
+    }
+    // An exit is running (it pays its fees from these funds), or a deposit is
+    // still confirming. Say which, and stop before the confirm dialog.
+    const blockedMessage = arkOnchainRecoverBlockedMessage(est);
+    if (blockedMessage) {
+      Alert.alert(loc.cypherbox.strike.ark_exit.release_unavailable_title, blockedMessage);
+      return;
+    }
+    if (!est.economical) {
+      Alert.alert(loc.cypherbox.strike.ark_exit.too_small_to_release_title, loc.cypherbox.strike.ark_exit.too_small_to_release_message);
+      return;
+    }
+    // The fee is sized from the deposits spent, so with more than one, say so:
+    // it is why the fee is higher than a single top-up would cost.
+    const releaseMessage = est.depositCount > 1
+      ? loc.formatString(loc.cypherbox.strike.ark_exit.release_message_deposits, { sats: est.recoverableSats.toLocaleString(), fee: est.feeSats.toLocaleString(), count: est.depositCount })
+      : loc.formatString(loc.cypherbox.strike.ark_exit.release_message, { sats: est.recoverableSats.toLocaleString(), fee: est.feeSats.toLocaleString() });
     Alert.alert(
       loc.cypherbox.strike.ark_exit.release_title,
-      String(loc.formatString(loc.cypherbox.strike.ark_exit.release_message, { sats: est.recoverableSats.toLocaleString(), fee: est.feeSats.toLocaleString() })),
+      String(releaseMessage),
       [
         { text: loc._.cancel, style: 'cancel' },
         {
           text: loc.cypherbox.strike.ark_exit.release_button,
           onPress: async () => {
             try {
-              const res = await recoverArkOnchainBoard(destAddress, est.confirmedSats, est.feeRateSatPerVb);
+              const res = await recoverArkOnchainBoard(destAddress, est);
               setArkExitFeeReserveSats(0);
               if (res.status === 'already-cleared') {
                 Alert.alert(loc.cypherbox.strike.ark_exit.nothing_to_release_title, loc.cypherbox.strike.ark_exit.already_cleared);
@@ -3149,6 +3167,11 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
                 <Text style={{ fontSize: 12, color: '#CCC', lineHeight: 17 }}>
                   {loc.formatString(loc.cypherbox.strike.ark_exit.fund_exit_fees_first_body, { held: onchainReserveSats.toLocaleString(), shortfall: exitFeeShortfallSats.toLocaleString() })}
                 </Text>
+                {onchainConfirmingSats > 0 && (
+                  <Text style={{ fontSize: 11, color: '#CCC', marginTop: 8, lineHeight: 15 }}>
+                    {loc.formatString(loc.cypherbox.strike.ark_exit.confirming_line, { sats: onchainConfirmingSats.toLocaleString() })}
+                  </Text>
+                )}
                 <TouchableOpacity
                   onPress={openExitFunding}
                   style={{ marginTop: 10, paddingVertical: 10, borderRadius: 8, alignItems: 'center', backgroundColor: '#FFD54F' }}
@@ -3192,6 +3215,11 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
                     ? loc.formatString(loc.cypherbox.strike.ark_exit.reserved_desc, { sats: onchainReserveSats.toLocaleString() })
                     : loc.formatString(loc.cypherbox.strike.ark_exit.unreserved_desc, { sats: onchainReserveSats.toLocaleString() })}
                 </Text>
+                {onchainConfirmingSats > 0 && (
+                  <Text style={{ fontSize: 11, color: '#CCC', marginTop: 8, lineHeight: 15 }}>
+                    {loc.formatString(loc.cypherbox.strike.ark_exit.confirming_line, { sats: onchainConfirmingSats.toLocaleString() })}
+                  </Text>
+                )}
                 {(arkExitFeeReserveSats ?? 0) > 0 && reserveBelowRecommended && (
                   <Text style={{ fontSize: 11, color: '#FFD54F', marginTop: 8, lineHeight: 15 }}>
                     {loc.formatString(loc.cypherbox.strike.ark_exit.reserved_below_recommended, { sats: (recommendedReserveSats ?? 0).toLocaleString() })}
@@ -3212,12 +3240,17 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
                   >
                     <Text bold style={{ fontSize: 12, color: colors.green }}>{loc.cypherbox.strike.ark_exit.add_more}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={doRecoverOnchain}
-                    style={{ flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#888' }}
-                  >
-                    <Text bold style={{ fontSize: 12, color: '#AAA' }}>{loc.cypherbox.strike.ark_exit.release_button}</Text>
-                  </TouchableOpacity>
+                  {/* No Release while any exit runs. A user exit already hides
+                      this card; an exit bark started (forced) does not, and
+                      it pays its fees from these same funds. */}
+                  {!exitPanelActive && (
+                    <TouchableOpacity
+                      onPress={doRecoverOnchain}
+                      style={{ flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#888' }}
+                    >
+                      <Text bold style={{ fontSize: 12, color: '#AAA' }}>{loc.cypherbox.strike.ark_exit.release_button}</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
                 {/* Break-glass: armed target is above the on-chain balance
                     (exitFeeGated) but funds ARE present on-chain. The main
