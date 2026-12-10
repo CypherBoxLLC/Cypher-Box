@@ -1,3 +1,4 @@
+import BigNumber from "bignumber.js";
 import { useFocusEffect } from "@react-navigation/native";
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, AppState, ScrollView, View } from "react-native";
@@ -7,13 +8,14 @@ import { GradientButton, UsdtSuccess } from "@Cypher/components";
 import { Check } from "@Cypher/assets/images";
 import { dispatchNavigate } from "@Cypher/helpers";
 import { dispatchReset } from "@Cypher/helpers/navigation";
+import { getTronSendTerms } from "@Cypher/api/tronAPIs";
 import { resolveHotVaultTronAccount, tronTransferSignerForWallet } from "@Cypher/services/tron/account";
 import { USDT_ASSET_LABEL, USDT_DECIMALS } from "@Cypher/services/tron/constants";
 import { decimalToUnits } from "@Cypher/services/tron/contract";
 import { formatUsdtExact } from "@Cypher/services/tron/format";
 import { checkUsdtSendReadiness } from "@Cypher/services/tron/send";
 import { classifyTronSendDestination } from "@Cypher/services/tron/sendForm";
-import { describeUsdtSend } from "@Cypher/services/tron/sendRun";
+import { describeUsdtSend, type UsdtSendCredit, type UsdtSendFee } from "@Cypher/services/tron/sendRun";
 import useAuthStore from "@Cypher/stores/authStore";
 import useUsdtSendStore, { usdtSendRunner, whenUsdtSendStoreReady } from "@Cypher/stores/usdtSendStore";
 import { colors } from "@Cypher/style-guide";
@@ -30,9 +32,15 @@ interface Props {
 /** Before a send is handed to the runner. Afterwards the record is the state. */
 type Before =
     | { readonly kind: 'checking' }
-    | { readonly kind: 'ready' }
+    /**
+     * Can go ahead. `fee` is what this send pays first, or null when it pays
+     * nothing: the terms ask for no fee, or `credit` is a fee already paid.
+     */
+    | { readonly kind: 'ready'; readonly fee: UsdtSendFee | null; readonly credit: UsdtSendCredit | null }
     /** Cannot go ahead as asked. Nothing has been signed. */
     | { readonly kind: 'refused'; readonly message: string; readonly retry: boolean };
+
+const SENDS_OFF = 'Sending USDT is not available right now. Nothing was sent. Try again later.';
 
 function Row({ label, value, emphasis = false }: { label: string; value: string; emphasis?: boolean }) {
     return (
@@ -50,10 +58,11 @@ function Row({ label, value, emphasis = false }: { label: string; value: string;
  * whatever became of it.
  *
  * Two screens in one, chosen by whether a send is on record. With none, this
- * is the review: the wallet is checked against the chain when the screen
- * opens, so a shortfall or a spent network allowance is known before the user
- * authenticates rather than after. Send asks for biometrics where they are on,
- * then hands the send to the runner, which writes it down before signing.
+ * is the review: the backend's send terms are read, and the wallet is checked
+ * against the chain for the amount plus the fee, when the screen opens, so a
+ * shortfall is known before the user authenticates rather than after. Send
+ * asks for biometrics where they are on, then hands the send to the runner,
+ * which writes it down before signing, pays the fee, and then sends.
  *
  * Once there is a record this screen shows it instead, and it is reached
  * without route params from the card's Send button. That is what makes a send
@@ -69,6 +78,7 @@ export default function UsdtSendReview({ route }: Props) {
     const { walletID } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
     const record = useUsdtSendStore((s) => s.record);
+    const credit = useUsdtSendStore((s) => s.credit);
 
     const hotVault = useMemo(
         () => (wallets || []).find((w: any) => typeof w?.getID === 'function' && w.getID() === walletID),
@@ -109,14 +119,39 @@ export default function UsdtSendReview({ route }: Props) {
         }
         setBefore({ kind: 'checking' });
         try {
-            const readiness = await checkUsdtSendReadiness(account.address, decimalToUnits(amount, USDT_DECIMALS));
+            const terms = await getTronSendTerms();
+            if (!terms.enabled) {
+                setBefore({ kind: 'refused', message: SENDS_OFF, retry: true });
+                return;
+            }
+            // The credit lives in the persisted store, which may still be loading.
+            await whenUsdtSendStoreReady();
+            const paid = usdtSendRunner.creditFor(account.address);
+            const fee: UsdtSendFee | null =
+                terms.feeUsdt !== '0' && terms.feeAddress && !paid
+                    ? { amount: terms.feeUsdt, amountUnits: decimalToUnits(terms.feeUsdt, USDT_DECIMALS), address: terms.feeAddress }
+                    : null;
+            // The balance must cover the amount and the fee together: both
+            // leave this wallet. Bandwidth is the backend's to supply for a
+            // plain send, since two transfers outrun the free daily allowance.
+            const amountUnits = decimalToUnits(amount, USDT_DECIMALS);
+            const totalUnits = fee ? new BigNumber(amountUnits).plus(fee.amountUnits).toFixed(0) : amountUnits;
+            const readiness = await checkUsdtSendReadiness(account.address, totalUnits, undefined, {
+                bandwidth: 'supplied',
+            });
             if (readiness.ready) {
-                setBefore({ kind: 'ready' });
+                setBefore({ kind: 'ready', fee, credit: paid });
                 return;
             }
             setBefore(
                 readiness.code === 'INSUFFICIENT_USDT'
-                    ? { kind: 'refused', message: 'Your USDT balance is lower than this amount.', retry: false }
+                    ? {
+                          kind: 'refused',
+                          message: fee
+                              ? `Your USDT balance does not cover this amount plus the ${formatUsdtExact(fee.amount)} USDT network fee.`
+                              : 'Your USDT balance is lower than this amount.',
+                          retry: false,
+                      }
                     : {
                           kind: 'refused',
                           message:
@@ -173,6 +208,7 @@ export default function UsdtSendReview({ route }: Props) {
                     amount,
                     amountUnits: decimalToUnits(amount, USDT_DECIMALS),
                     sign,
+                    fee: before.fee,
                 });
             }
             // Either way there is now a send on record, and that is what the
@@ -199,7 +235,7 @@ export default function UsdtSendReview({ route }: Props) {
 
     const usdtColors = [colors.usdt.gradient1, colors.usdt.gradient2];
     const to = destination.kind === 'tron' ? destination.value : destinationRaw;
-    const view = record ? describeUsdtSend(record) : null;
+    const view = record ? describeUsdtSend(record, credit) : null;
 
     // A landed Tron transfer is final: sendRun only reaches 'sent' once it is
     // in a block. So this one celebrates with no caveat under it.
@@ -257,8 +293,31 @@ export default function UsdtSendReview({ route }: Props) {
                             <View>
                                 <Row label="You send" value={`${formatUsdtExact(amount)} USDT`} emphasis />
                                 <Text style={styles.rowNote}>
-                                    The network cost is paid separately, so this is the amount that arrives.
+                                    {before.fee
+                                        ? 'The network fee is paid separately, so this is the amount that arrives.'
+                                        : 'This is the amount that arrives.'}
                                 </Text>
+
+                                {before.fee && (
+                                    <>
+                                        <Row label="Network fee" value={`${formatUsdtExact(before.fee.amount)} USDT`} />
+                                        <Text style={styles.rowNote}>
+                                            Paid in USDT from this wallet, before the transfer. If the transfer then does not go out, the fee covers your next try.
+                                        </Text>
+                                        <Row
+                                            label="Total from your balance"
+                                            value={`${formatUsdtExact(new BigNumber(amount).plus(before.fee.amount).toFixed())} USDT`}
+                                        />
+                                    </>
+                                )}
+                                {before.credit && (
+                                    <>
+                                        <Row label="Network fee" value="Already paid" />
+                                        <Text style={styles.rowNote}>
+                                            {`Your ${formatUsdtExact(before.credit.amount)} USDT fee from an earlier try covers this transfer.`}
+                                        </Text>
+                                    </>
+                                )}
 
                                 <Row label="Over" value="The Tron network, TRC-20" />
 

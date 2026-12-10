@@ -48,14 +48,15 @@ export const USDT_NETWORK_LABEL = 'Tron';
 export const RECOMMENDED_SWAP_USDT = '100';
 
 /**
- * Whether the USDT card offers a plain send. Off for now, by the owner's call.
+ * Whether the USDT card offers a plain send.
  *
- * Every Tron transfer needs energy, which the backend rents from a small
- * prepaid balance. A swap earns its energy back through its fee; a plain send
- * earns nothing, so each one would be pure spend from that balance, and the
- * backend refuses them anyway (NOT_SPONSORED). The send flow stays built. It
- * comes back once the network fee has a source of its own, most likely the
- * user paying it in sats over Lightning, and the backend lets plain sends
- * through.
+ * Every Tron transfer needs energy, which the backend rents from a prepaid
+ * balance. A swap earns its energy back through its fee; a plain send is paid
+ * for by its sender, in USDT, with a fee transfer to our fee address just
+ * before the send (services/tron/sendRun.ts). The backend publishes whether
+ * that is on, and the fee and address, at /tron/send-terms; with the terms
+ * off, or unreadable, the card still shows Send and the flow says sending is
+ * not available right now. This constant only decides whether the button
+ * exists in the build at all.
  */
-export const USDT_PLAIN_SENDS_ENABLED = false;
+export const USDT_PLAIN_SENDS_ENABLED = true;

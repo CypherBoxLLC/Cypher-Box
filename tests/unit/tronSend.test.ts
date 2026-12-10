@@ -229,6 +229,29 @@ describe('sendUsdt', () => {
         expect(outcome).not.toHaveBeenCalled();
     });
 
+    it('tells the backend what the transfer is for, and keeps saying so when it signs again', async () => {
+        getBlock.mockResolvedValueOnce(block(0)).mockResolvedValueOnce(block(12));
+        post.mockResolvedValueOnce(refused('RESIGN_REQUIRED'));
+        answerSent();
+        const meta = { purpose: 'send' as const, feeTxID: 'ab'.repeat(32) };
+
+        await sendUsdt(params({ meta }), clock);
+
+        expect(post).toHaveBeenCalledTimes(2);
+        for (const call of post.mock.calls) {
+            expect(call[2]).toEqual({ meta });
+        }
+    });
+
+    it('sends no purpose for a conversion deposit', async () => {
+        getBlock.mockResolvedValueOnce(block(0));
+        answerSent();
+
+        await sendUsdt(params(), clock);
+
+        expect(post.mock.calls[0]).toHaveLength(2);
+    });
+
     it('after ENERGY_NOT_DELIVERED signs again straight away, since the backend waits on the rental it ordered', async () => {
         getBlock.mockResolvedValueOnce(block(0)).mockResolvedValueOnce(block(12));
         post.mockResolvedValueOnce(refused('ENERGY_NOT_DELIVERED'));
@@ -381,6 +404,8 @@ describe('sendUsdt', () => {
         ['INVALID_TRANSACTION', 'none', undefined],
         ['INVALID_REQUEST', 'none', undefined],
         ['NOT_SPONSORED', 'none', undefined],
+        ['FEE_REQUIRED', 'retry', undefined],
+        ['FEE_PENDING', 'wait', undefined],
         ['BELOW_MINIMUM', 'none', undefined],
         ['QUOTE_EXPIRING', 'requote', undefined],
     ])('passes %s on with remedy %s, without signing again', async (code, remedy, retryAfterSeconds) => {

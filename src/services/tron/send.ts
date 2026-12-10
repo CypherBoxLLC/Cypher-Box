@@ -38,6 +38,7 @@ import {
     TronApiError,
     type TronAccountState,
     type TronSendAnswer,
+    type TronSendMeta,
     type TronSendRefusalCode,
     type TronTransactionOutcome,
     getTronAccountState,
@@ -253,6 +254,12 @@ function refusalError(
             return error('retry', `The network fee did not arrive in time. ${NOTHING_SENT} Try again in a few minutes.`);
         case 'RESIGN_REQUIRED':
             return error('retry', `The transfer took too long to go out. ${NOTHING_SENT} Try again.`);
+        case 'FEE_REQUIRED':
+            // The backend has no landed, unused fee for this sender. The
+            // runner forgets any fee it believed paid, so the next try pays.
+            return error('retry', `The network fee for this transfer was not on record. ${NOTHING_SENT} Try again.`);
+        case 'FEE_PENDING':
+            return error('wait', `The network fee is still settling on the Tron network. ${NOTHING_SENT} Try again in a moment.`);
         case 'TRANSFER_REJECTED':
             return error('none', `The Tron network refused this transfer. ${NOTHING_SENT}`);
         case 'INVALID_SIGNATURE':
@@ -331,10 +338,22 @@ export type UsdtSendReadiness =
  * since waiting does not fix it. Throws TRON_UNREACHABLE when the chain cannot
  * be read.
  */
+export type ReadinessOptions = {
+    /**
+     * Whether the sender's own bandwidth must cover a transfer. A conversion
+     * deposit needs it: free bandwidth is the only bandwidth our users have.
+     * A plain send does not: it is two transfers where the free allowance
+     * covers one a day, so the backend supplies bandwidth for a plain send
+     * along with its energy, and only the USDT balance is checked here.
+     */
+    readonly bandwidth?: 'required' | 'supplied';
+};
+
 export async function checkUsdtSendReadiness(
     address: string,
     amountUnits?: string,
     clock: TronSendClock = systemClock,
+    options: ReadinessOptions = {},
 ): Promise<UsdtSendReadiness> {
     tronAddressToHex(address);
     if (amountUnits !== undefined && !/^[1-9][0-9]*$/.test(amountUnits)) {
@@ -350,7 +369,7 @@ export async function checkUsdtSendReadiness(
     if (amountUnits !== undefined && new BigNumber(decimalToUnits(balance, USDT_DECIMALS)).isLessThan(amountUnits)) {
         return { ready: false, code: 'INSUFFICIENT_USDT' };
     }
-    if (!hasTransferBandwidth(sender)) {
+    if (options.bandwidth !== 'supplied' && !hasTransferBandwidth(sender)) {
         const retryAfterSeconds = secondsUntilTransferBandwidth(sender, clock.now());
         return {
             ready: false,
@@ -448,6 +467,8 @@ type SendRequest = {
     readonly sign: UsdtTransferSigner;
     /** Network time after which no new signature is started. */
     readonly signBy?: number;
+    /** What the transfer is for, when the backend needs telling. See TronSendMeta. */
+    readonly meta?: TronSendMeta;
     readonly onSubmit?: (transfer: SubmittedTransfer) => void;
 };
 
@@ -459,11 +480,14 @@ type SendRequest = {
 async function submit(
     signed: SignedUsdtTransfer,
     publicKey: string,
+    meta: TronSendMeta | undefined,
     clock: TronSendClock,
 ): Promise<{ answer: TronSendAnswer; unanswered: boolean }> {
     let unanswered = false;
     for (let posts = 1; ; posts += 1) {
-        const answer = await postTronSend(signed.transactionHex, publicKey);
+        const answer = meta
+            ? await postTronSend(signed.transactionHex, publicKey, { meta })
+            : await postTronSend(signed.transactionHex, publicKey);
         if (answer.outcome === 'sent' && answer.txID !== signed.txID) {
             // A success for some other transfer settles nothing about ours.
             return { answer: { outcome: 'unknown', reason: 'answer for another transfer' }, unanswered: true };
@@ -496,7 +520,7 @@ async function signAndSubmit(request: SendRequest, purpose: Purpose, clock: Tron
         const signed = await sign({ from: from.address, to, amountUnits, referenceBlock, createdAtMs: clock.now() });
         request.onSubmit?.({ txID: signed.txID, expirationMs: signed.expirationMs });
 
-        const { answer, unanswered } = await submit(signed, from.publicKey, clock);
+        const { answer, unanswered } = await submit(signed, from.publicKey, request.meta, clock);
         if (answer.outcome === 'sent') {
             return {
                 txID: signed.txID,
@@ -557,6 +581,12 @@ export type UsdtSendParams = {
     readonly amountUnits: string;
     readonly sign: UsdtTransferSigner;
     /**
+     * What the transfer is for. A plain send is either the `fee` transfer to
+     * our fee address or the `send` it pays for, which names that fee's id.
+     * Without it the backend treats the transfer as unsponsored.
+     */
+    readonly meta?: TronSendMeta;
+    /**
      * Called with each newly signed transfer just before it is posted. Keep it
      * if the app might close mid-send: until awaitUsdtTransferOutcome settles
      * it, that transfer may still land.
@@ -567,8 +597,10 @@ export type UsdtSendParams = {
 /**
  * Send USDT to an address, when it is not a conversion deposit.
  *
- * The backend refuses these (NOT_SPONSORED) until plain sends are switched on,
- * which waits on a decision about who pays their network fee.
+ * The sender pays the network fee in USDT: a `fee` transfer to the backend's
+ * fee address, then the `send` that names it (sendRun.ts runs the pair). The
+ * backend refuses a send with no landed fee on record (FEE_REQUIRED), and
+ * every plain send while the terms are off (NOT_SPONSORED).
  */
 export async function sendUsdt(params: UsdtSendParams, clock: TronSendClock = systemClock): Promise<UsdtSendReceipt> {
     return runSend(params, 'plain', clock);

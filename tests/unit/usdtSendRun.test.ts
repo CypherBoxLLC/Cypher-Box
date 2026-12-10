@@ -21,6 +21,7 @@ import {
     type UsdtTransferFate,
 } from '../../src/services/tron/send';
 import {
+    type UsdtSendCredit,
     type UsdtSendRecord,
     type UsdtSendRunnerDeps,
     createUsdtSendRunner,
@@ -39,16 +40,22 @@ const START = {
     sign: (() => {
         throw new Error('the runner must not sign through the test');
     }) as any,
+    fee: null,
 };
 
 const receipt = (txID: string): UsdtSendReceipt => ({ txID, expirationMs: 1_000 });
 
 function harness(overrides: Partial<UsdtSendRunnerDeps> = {}) {
     let record: UsdtSendRecord | null = null;
+    let credit: UsdtSendCredit | null = null;
     const store = {
         get: () => record,
         set: (next: UsdtSendRecord | null) => {
             record = next;
+        },
+        getCredit: () => credit,
+        setCredit: (next: UsdtSendCredit | null) => {
+            credit = next;
         },
     };
     let clock = 1_000;
@@ -60,7 +67,7 @@ function harness(overrides: Partial<UsdtSendRunnerDeps> = {}) {
         newId: () => 'send-1',
         ...overrides,
     };
-    return { store, runner: createUsdtSendRunner(store, deps), read: () => record };
+    return { store, runner: createUsdtSendRunner(store, deps), read: () => record, credit: () => credit };
 }
 
 describe('starting a send', () => {
@@ -84,7 +91,7 @@ describe('starting a send', () => {
         runner.start(START);
         await flush();
         const r = read()!;
-        expect(r.transfers).toEqual([{ txID: 'txA', expirationMs: 4_000 }]);
+        expect(r.transfers).toEqual([{ txID: 'txA', expirationMs: 4_000, leg: 'send' }]);
         expect(r.phase).toBe('sent');
         expect(r.txID).toBe('txA');
         expect(r.sendError).toBeUndefined();
@@ -178,8 +185,8 @@ describe('resuming an interrupted send', () => {
         updatedAtMs: 1,
         request: { amount: '25', destination: 'TRecipient', from: 'TSender' },
         transfers: [
-            { txID: 'old', expirationMs: 2_000 },
-            { txID: 'newest', expirationMs: 3_000 },
+            { txID: 'old', expirationMs: 2_000, leg: 'send' },
+            { txID: 'newest', expirationMs: 3_000, leg: 'send' },
         ],
     });
 
@@ -304,7 +311,7 @@ describe('what the screen is told', () => {
         startedAtMs: 1,
         updatedAtMs: 2,
         request: { amount: '25', destination: 'TRecipient', from: 'TSender' },
-        transfers: [{ txID: 'txA', expirationMs: 3_000 }],
+        transfers: [{ txID: 'txA', expirationMs: 3_000, leg: 'send' }],
         txID: 'txA',
     };
     const view = (over: Partial<UsdtSendRecord>) => describeUsdtSend({ ...base, ...over });
@@ -358,8 +365,222 @@ describe('what the screen is told', () => {
             ...base,
             phase: 'unconfirmed',
             txID: undefined,
-            transfers: [{ txID: 'old', expirationMs: 1 }, { txID: 'newest', expirationMs: 2 }],
+            transfers: [{ txID: 'old', expirationMs: 1, leg: 'send' }, { txID: 'newest', expirationMs: 2, leg: 'send' }],
         });
         expect(v.txID).toBe('newest');
+    });
+});
+
+/* ------------------------------------------------------------------ */
+/* Paying the network fee in USDT                                      */
+/* ------------------------------------------------------------------ */
+
+const FEE = { amount: '2', amountUnits: '2000000', address: 'TFeeAddress' };
+const PAID_START = { ...START, fee: FEE };
+
+/** Every send the runner asked for, in order, with what it was told it was for. */
+function recordingSend(reply: (params: Parameters<UsdtSendRunnerDeps['send']>[0]) => Promise<UsdtSendReceipt>) {
+    const calls: Array<{ to: string; amountUnits: string; meta: unknown }> = [];
+    const send: UsdtSendRunnerDeps['send'] = async params => {
+        calls.push({ to: params.to, amountUnits: params.amountUnits, meta: params.meta });
+        return reply(params);
+    };
+    return { calls, send };
+}
+
+describe('a send that pays its fee', () => {
+    it('pays the fee first, waits for it, then sends naming it, and spends the credit', async () => {
+        const { calls, send } = recordingSend(async params => {
+            const txID = params.meta?.purpose === 'fee' ? 'feeTx' : 'sendTx';
+            params.onSubmit?.({ txID, expirationMs: 4_000 });
+            return receipt(txID);
+        });
+        const confirmed: string[] = [];
+        const { runner, read, credit } = harness({
+            send,
+            confirm: async transfer => {
+                confirmed.push(transfer.txID);
+                return { status: 'succeeded' };
+            },
+        });
+        runner.start(PAID_START);
+        expect(read()!.phase).toBe('paying_fee');
+        expect(read()!.request.fee).toEqual({ amount: '2', address: 'TFeeAddress' });
+        await flush();
+        expect(calls).toEqual([
+            { to: 'TFeeAddress', amountUnits: '2000000', meta: { purpose: 'fee' } },
+            { to: 'TRecipient', amountUnits: '25000000', meta: { purpose: 'send', feeTxID: 'feeTx' } },
+        ]);
+        // The fee was confirmed in a block before the send was signed.
+        expect(confirmed).toEqual(['feeTx', 'sendTx']);
+        const r = read()!;
+        expect(r.phase).toBe('sent');
+        expect(r.txID).toBe('sendTx');
+        expect(r.transfers).toEqual([
+            { txID: 'feeTx', expirationMs: 4_000, leg: 'fee' },
+            { txID: 'sendTx', expirationMs: 4_000, leg: 'send' },
+        ]);
+        expect(credit()).toBeNull();
+    });
+
+    it('keeps the landed fee as a credit when the send then does not go out', async () => {
+        const { send } = recordingSend(async params => {
+            if (params.meta?.purpose === 'fee') {
+                params.onSubmit?.({ txID: 'feeTx', expirationMs: 4_000 });
+                return receipt('feeTx');
+            }
+            throw new TronSendError('ENERGY_UNAVAILABLE', 'retry', 'The network fee could not be arranged. Nothing was sent.');
+        });
+        const { runner, read, credit } = harness({ send });
+        runner.start(PAID_START);
+        await flush();
+        const r = read()!;
+        expect(r.phase).toBe('not_sent');
+        expect(r.sendError?.remedy).toBe('retry');
+        expect(credit()).toMatchObject({ txID: 'feeTx', from: 'TSender', amount: '2', address: 'TFeeAddress' });
+        expect(runner.creditFor('TSender')).not.toBeNull();
+        expect(runner.creditFor('TSomeoneElse')).toBeNull();
+        // Which the screen tells the user.
+        expect(describeUsdtSend(r, credit()).detail).toContain('2 USDT network fee was paid and covers your next try');
+        expect(describeUsdtSend(r, null).detail).not.toContain('covers your next try');
+    });
+
+    it('rides on a credit instead of paying again, and spends it when the send lands', async () => {
+        const { calls, send } = recordingSend(async params => {
+            params.onSubmit?.({ txID: 'sendTx', expirationMs: 4_000 });
+            return receipt('sendTx');
+        });
+        const { runner, read, credit, store } = harness({ send });
+        store.setCredit({ txID: 'earlierFee', from: 'TSender', amount: '2', address: 'TFeeAddress', paidAtMs: 1 });
+        runner.start(PAID_START);
+        // No fee leg planned, so nothing says this send pays one.
+        expect(read()!.phase).toBe('sending');
+        expect(read()!.request.fee).toBeUndefined();
+        await flush();
+        expect(calls).toEqual([{ to: 'TRecipient', amountUnits: '25000000', meta: { purpose: 'send', feeTxID: 'earlierFee' } }]);
+        expect(read()!.phase).toBe('sent');
+        expect(credit()).toBeNull();
+    });
+
+    it("ignores another address's credit", async () => {
+        const { calls, send } = recordingSend(async params => {
+            const txID = params.meta?.purpose === 'fee' ? 'feeTx' : 'sendTx';
+            return receipt(txID);
+        });
+        const { runner, store } = harness({ send });
+        store.setCredit({ txID: 'theirs', from: 'TOther', amount: '2', address: 'TFeeAddress', paidAtMs: 1 });
+        runner.start(PAID_START);
+        await flush();
+        expect(calls[0]).toEqual({ to: 'TFeeAddress', amountUnits: '2000000', meta: { purpose: 'fee' } });
+    });
+
+    it('forgets the credit when the backend has no record of the fee', async () => {
+        const { send } = recordingSend(async () => {
+            throw new TronSendError('FEE_REQUIRED', 'retry', 'The network fee for this transfer was not on record. Nothing was sent.');
+        });
+        const { runner, read, credit, store } = harness({ send });
+        store.setCredit({ txID: 'stale', from: 'TSender', amount: '2', address: 'TFeeAddress', paidAtMs: 1 });
+        runner.start(PAID_START);
+        await flush();
+        expect(read()!.phase).toBe('not_sent');
+        expect(credit()).toBeNull();
+    });
+
+    it('keeps the credit when the send is merely unconfirmed', async () => {
+        const { send } = recordingSend(async params => {
+            if (params.meta?.purpose === 'fee') return receipt('feeTx');
+            params.onSubmit?.({ txID: 'sendTx', expirationMs: 4_000 });
+            throw new TronSendError('OUTCOME_UNKNOWN', 'check_status', 'Could not confirm.', { txID: 'sendTx' });
+        });
+        const { runner, read, credit } = harness({ send });
+        runner.start(PAID_START);
+        await flush();
+        expect(read()!.phase).toBe('unconfirmed');
+        expect(credit()).toMatchObject({ txID: 'feeTx' });
+    });
+
+    it('pays nothing when the terms ask for no fee', async () => {
+        const { calls, send } = recordingSend(async () => receipt('sendTx'));
+        const { runner, read } = harness({ send });
+        runner.start(START);
+        expect(read()!.phase).toBe('sending');
+        await flush();
+        expect(calls).toEqual([{ to: 'TRecipient', amountUnits: '25000000', meta: { purpose: 'send' } }]);
+    });
+
+    it('a fee that fails to go out leaves no credit and a retry', async () => {
+        const { send } = recordingSend(async () => {
+            throw new TronSendError('ENERGY_UNAVAILABLE', 'retry', 'The network fee could not be arranged. Nothing was sent.');
+        });
+        const { runner, read, credit } = harness({ send });
+        runner.start(PAID_START);
+        await flush();
+        expect(read()!.phase).toBe('not_sent');
+        expect(credit()).toBeNull();
+    });
+});
+
+describe('settling an interrupted paid send against the chain', () => {
+    const interrupted = (transfers: UsdtSendRecord['transfers'], phase: UsdtSendRecord['phase'] = 'sending'): UsdtSendRecord => ({
+        id: 'send-9',
+        phase,
+        startedAtMs: 1,
+        updatedAtMs: 2,
+        request: { amount: '25', destination: 'TRecipient', from: 'TSender', fee: { amount: '2', address: 'TFeeAddress' } },
+        transfers,
+    });
+
+    it('turns a landed fee into a credit when the send did not land', async () => {
+        const { runner, read, credit, store } = harness({
+            settleTransfer: async txID => (txID === 'feeTx' ? { status: 'succeeded', blockNumber: 1, energyUsed: 1, trxBurnedSun: 0 } : { status: 'dropped' }),
+        });
+        store.set(
+            interrupted([
+                { txID: 'feeTx', expirationMs: 1, leg: 'fee' },
+                { txID: 'sendTx', expirationMs: 2, leg: 'send' },
+            ]),
+        );
+        runner.resume();
+        await flush();
+        expect(read()!.phase).toBe('not_sent');
+        expect(credit()).toMatchObject({ txID: 'feeTx', from: 'TSender', amount: '2', address: 'TFeeAddress' });
+    });
+
+    it('settles a send interrupted while paying the fee', async () => {
+        const { runner, read, credit, store } = harness({
+            settleTransfer: async () => ({ status: 'succeeded', blockNumber: 1, energyUsed: 1, trxBurnedSun: 0 }),
+        });
+        store.set(interrupted([{ txID: 'feeTx', expirationMs: 1, leg: 'fee' }], 'paying_fee'));
+        runner.resume();
+        await flush();
+        expect(read()!.phase).toBe('not_sent');
+        expect(read()!.sendError?.remedy).toBe('retry');
+        expect(credit()).toMatchObject({ txID: 'feeTx' });
+    });
+
+    it('spends the credit when the send turns out to have landed', async () => {
+        const { runner, read, credit, store } = harness({
+            settleTransfer: async () => ({ status: 'succeeded', blockNumber: 1, energyUsed: 1, trxBurnedSun: 0 }),
+        });
+        store.setCredit({ txID: 'feeTx', from: 'TSender', amount: '2', address: 'TFeeAddress', paidAtMs: 1 });
+        store.set(
+            interrupted([
+                { txID: 'feeTx', expirationMs: 1, leg: 'fee' },
+                { txID: 'sendTx', expirationMs: 2, leg: 'send' },
+            ]),
+        );
+        runner.resume();
+        await flush();
+        expect(read()!.phase).toBe('sent');
+        expect(read()!.txID).toBe('sendTx');
+        expect(credit()).toBeNull();
+    });
+
+    it('shows the fee being paid, without a transfer id for the send', () => {
+        const view = describeUsdtSend(interrupted([{ txID: 'feeTx', expirationMs: 1, leg: 'fee' }], 'paying_fee'));
+        expect(view.title).toBe('Paying the network fee');
+        expect(view.detail).toContain('2 USDT network fee first');
+        expect(view.busy).toBe(true);
+        expect(view.txID).toBeUndefined();
     });
 });

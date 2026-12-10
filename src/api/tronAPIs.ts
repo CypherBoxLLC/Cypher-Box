@@ -18,6 +18,7 @@
  * putting it in device logs is the kind of privacy leak that never gets found.
  */
 
+import BigNumber from 'bignumber.js';
 import { Buffer } from 'buffer';
 
 import {
@@ -27,7 +28,7 @@ import {
     unitsToDecimal,
 } from '../services/tron/contract';
 import { TRX_DECIMALS, USDT_DECIMALS, USDT_TRC20_CONTRACT } from '../services/tron/constants';
-import { tronAddressToHex } from '../services/tron/address';
+import { isValidTronAddress, tronAddressToHex } from '../services/tron/address';
 import type { TronReferenceBlock } from '../services/tron/transaction';
 
 const TRONGRID_URL = 'https://api.trongrid.io';
@@ -321,6 +322,10 @@ export type TronSendRefusalCode =
     | 'TRON_NOT_CONFIGURED'
     | 'BUDGET_EXHAUSTED'
     | 'ENERGY_PROVIDER_UNFUNDED'
+    /** A plain send with no network fee on record for its sender. */
+    | 'FEE_REQUIRED'
+    /** The sender's fee transfer is broadcast but not yet in a block. */
+    | 'FEE_PENDING'
     | 'RATE_LIMITED'
     | 'INVALID_REQUEST';
 
@@ -340,6 +345,8 @@ const REFUSAL_CODES: ReadonlySet<string> = new Set<TronSendRefusalCode>([
     'TRON_NOT_CONFIGURED',
     'BUDGET_EXHAUSTED',
     'ENERGY_PROVIDER_UNFUNDED',
+    'FEE_REQUIRED',
+    'FEE_PENDING',
 ]);
 
 export type TronSendAnswer =
@@ -430,16 +437,47 @@ function readSendAnswer(status: number, body: unknown, retryAfterHeader: string 
  * signed for an address that has never been used, so the backend checks a
  * first send against it.
  */
+/**
+ * What a plain send is for, as the backend needs to know it.
+ *
+ * A plain send is paid for by its sender in USDT: a fee transfer to our fee
+ * address first, then the transfer itself, which names the fee it rides on.
+ * The backend sponsors the energy of a `fee` transfer to the published fee
+ * address for the published amount, and of a `send` whose `feeTxID` is a fee
+ * from the same sender that landed and has not been used. A conversion
+ * deposit carries no purpose: the quote it pays into is its sponsor.
+ */
+export type TronSendPurpose = 'fee' | 'send';
+
+export type TronSendMeta = {
+    readonly purpose: TronSendPurpose;
+    /** For a `send`: the id of the fee transfer that pays for it. */
+    readonly feeTxID?: string;
+};
+
+export type TronSendOptions = TronRequestOptions & { readonly meta?: TronSendMeta };
+
 export async function postTronSend(
     transactionHex: string,
     publicKey: string,
-    opts: TronRequestOptions = {},
+    opts: TronSendOptions = {},
 ): Promise<TronSendAnswer> {
     if (!/^[0-9a-fA-F]+$/.test(transactionHex) || transactionHex.length % 2 !== 0 || transactionHex.length > 2000) {
         throw new TronApiError('Not a signed transaction', false);
     }
     if (!/^04[0-9a-fA-F]{128}$/.test(publicKey)) {
         throw new TronApiError('Not an uncompressed public key', false);
+    }
+    const meta = opts.meta;
+    if (meta?.feeTxID !== undefined && !HEX_64.test(meta.feeTxID)) {
+        throw new TronApiError('Not a transaction id', false);
+    }
+    const payload: Json = { transaction: transactionHex, publicKey };
+    if (meta) {
+        payload.purpose = meta.purpose;
+        if (meta.feeTxID !== undefined) {
+            payload.feeTxID = meta.feeTxID.toLowerCase();
+        }
     }
 
     const controller = new AbortController();
@@ -450,7 +488,7 @@ export async function postTronSend(
             response = await fetch(`${BACKEND_URL}/send`, {
                 method: 'POST',
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-                body: JSON.stringify({ transaction: transactionHex, publicKey }),
+                body: JSON.stringify(payload),
                 signal: controller.signal,
             });
         } catch {
@@ -467,6 +505,104 @@ export async function postTronSend(
         const headers = response.headers as { get?: (name: string) => string | null } | undefined;
         const retryAfter = typeof headers?.get === 'function' ? headers.get('Retry-After') : null;
         return readSendAnswer(response.status, body, retryAfter);
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Plain send terms                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a plain send costs its sender, as our backend publishes it.
+ *
+ * The fee is paid in USDT, from the sender's own balance, by a transfer to
+ * `feeAddress` just before the send. Both come from the backend and nowhere
+ * else: the address is where the money goes, so a wrong one is a loss, and
+ * no build carries a fallback for it. When the backend cannot answer, or
+ * answers with something unreadable, sending is simply off.
+ */
+export type TronSendTerms =
+    | { readonly enabled: false }
+    | {
+          readonly enabled: true;
+          /** The fee in USDT, as a decimal string. "0" means sends are free. */
+          readonly feeUsdt: string;
+          /** Our fee address, base58. Absent only when the fee is zero. */
+          readonly feeAddress: string | null;
+      };
+
+const SEND_TERMS_DISABLED: TronSendTerms = { enabled: false };
+
+/** Enabled terms are reused this long; any answer is waited for at most this long. */
+const SEND_TERMS_REUSE_MS = 10 * 60_000;
+const SEND_TERMS_TIMEOUT_MS = 8_000;
+
+/** No fee above this is believed, whoever publishes it. */
+const SEND_FEE_MAX_USDT = 20;
+
+let knownSendTerms: { terms: TronSendTerms; atMs: number } | null = null;
+
+/** Forget the published terms, so the next read asks the backend again. */
+export function forgetTronSendTerms(): void {
+    knownSendTerms = null;
+}
+
+/** The backend's answer as terms, or null when any part of it reads wrong. */
+function readSendTerms(body: unknown): TronSendTerms | null {
+    const json = body !== null && typeof body === 'object' ? (body as Json) : null;
+    if (!json || typeof json.enabled !== 'boolean') {
+        return null;
+    }
+    if (!json.enabled) {
+        return SEND_TERMS_DISABLED;
+    }
+    const fee = new BigNumber(typeof json.feeUsdt === 'number' || typeof json.feeUsdt === 'string' ? json.feeUsdt : NaN);
+    if (!fee.isFinite() || fee.isLessThan(0) || fee.isGreaterThan(SEND_FEE_MAX_USDT) || (fee.decimalPlaces() ?? 0) > USDT_DECIMALS) {
+        return null;
+    }
+    if (fee.isZero()) {
+        return { enabled: true, feeUsdt: '0', feeAddress: null };
+    }
+    const address = typeof json.feeAddress === 'string' ? json.feeAddress.trim() : '';
+    if (!isValidTronAddress(address)) {
+        return null;
+    }
+    return { enabled: true, feeUsdt: fee.toFixed(), feeAddress: address };
+}
+
+/**
+ * The plain send terms, from our backend, reused for 10 minutes once read.
+ * Never throws: a backend that cannot answer in time, or does not have the
+ * route, means sending is off for now, and the screen says so.
+ */
+export async function getTronSendTerms(opts: TronRequestOptions = {}): Promise<TronSendTerms> {
+    const now = Date.now();
+    if (knownSendTerms && now - knownSendTerms.atMs < SEND_TERMS_REUSE_MS) {
+        return knownSendTerms.terms;
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), opts.timeoutMs ?? SEND_TERMS_TIMEOUT_MS);
+    try {
+        const response = await fetch(`${BACKEND_URL}/send-terms`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+        });
+        if (response.status !== 200) {
+            return SEND_TERMS_DISABLED;
+        }
+        const terms = readSendTerms(await response.json());
+        if (!terms) {
+            return SEND_TERMS_DISABLED;
+        }
+        if (terms.enabled) {
+            knownSendTerms = { terms, atMs: now };
+        }
+        return terms;
+    } catch {
+        return SEND_TERMS_DISABLED;
     } finally {
         clearTimeout(timeoutId);
     }

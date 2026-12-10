@@ -9,7 +9,7 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton } from "@Cypher/components";
 import { Cancel, QrCode } from "@Cypher/assets/images";
 import { dispatchNavigate } from "@Cypher/helpers";
-import { getTronUsdtBalance } from "@Cypher/api/tronAPIs";
+import { getTronSendTerms, getTronUsdtBalance, type TronSendTerms } from "@Cypher/api/tronAPIs";
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
 import { USDT_ASSET_LABEL } from "@Cypher/services/tron/constants";
 import { formatUsdtAmount } from "@Cypher/services/tron/format";
@@ -17,10 +17,12 @@ import {
     checkSendAmount,
     classifyTronSendDestination,
     describeSendDestinationProblem,
+    maxSendableAmount,
     parseTronPaymentRequest,
 } from "@Cypher/services/tron/sendForm";
 import { applySwapAmountKey, normalizeSwapAmount, type SwapAmountKey } from "@Cypher/services/tron/swapAmount";
 import useAuthStore from "@Cypher/stores/authStore";
+import { usdtSendRunner } from "@Cypher/stores/usdtSendStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
@@ -37,10 +39,12 @@ const KEYS: SwapAmountKey[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.',
  * the only two things a user supplies, so they are asked for together, and the
  * review is the one screen after this.
  *
- * There is no fee control on purpose. The Tron network cost is paid by our
- * backend rather than out of the amount, so there is no rate to pick and
- * nothing to trade off. The screen says so instead of offering a slider that
- * changes nothing.
+ * There is no fee control on purpose. The network fee is a flat amount of
+ * USDT the backend publishes, paid from the same balance beside the amount,
+ * so there is no rate to pick and nothing to trade off. The screen names the
+ * fee instead of offering a slider that changes nothing, and "Send all" sets
+ * it aside. A fee paid for an earlier send that did not go out is a credit,
+ * and a send on a credit pays nothing more.
  *
  * Both fields are checked as they are filled in, and neither check is the last
  * word: the review screen reads the chain again before anything is signed.
@@ -58,6 +62,23 @@ export default function UsdtSend() {
     const [raw, setRaw] = useState('');
     const [balance, setBalance] = useState<string | null>(null);
     const [balanceFailed, setBalanceFailed] = useState(false);
+    // Null while the backend is being asked. Off means sending is off.
+    const [terms, setTerms] = useState<TronSendTerms | null>(null);
+
+    useEffect(() => {
+        let alive = true;
+        getTronSendTerms().then((value) => {
+            if (alive) setTerms(value);
+        });
+        return () => {
+            alive = false;
+        };
+    }, []);
+
+    // A fee this wallet already paid for a send that did not go out.
+    const credit = useMemo(() => (address ? usdtSendRunner.creditFor(address) : null), [address]);
+    // The fee this send will pay on top of the amount, when it pays one.
+    const feeDue = terms?.enabled && terms.feeUsdt !== '0' && !credit ? terms.feeUsdt : null;
 
     useEffect(() => {
         if (!address) return undefined;
@@ -77,8 +98,8 @@ export default function UsdtSend() {
 
     const onKey = useCallback((key: SwapAmountKey) => setAmount((current) => applySwapAmountKey(current, key)), []);
     const onSendAll = useCallback(() => {
-        if (balance) setAmount(normalizeSwapAmount(balance));
-    }, [balance]);
+        if (balance) setAmount(normalizeSwapAmount(maxSendableAmount(balance, feeDue)));
+    }, [balance, feeDue]);
 
     const onPaste = useCallback(async () => {
         const pasted = await Clipboard.getString().catch(() => '');
@@ -123,9 +144,9 @@ export default function UsdtSend() {
     }, [navigation, address]);
 
     const destination = useMemo(() => classifyTronSendDestination(raw, address), [raw, address]);
-    const amountCheck = checkSendAmount(amount, { balance });
+    const amountCheck = checkSendAmount(amount, { balance, fee: feeDue });
     const addressEmpty = raw.trim().length === 0;
-    const canContinue = !!account && amountCheck.ok && destination.kind === 'tron';
+    const canContinue = !!account && !!terms?.enabled && amountCheck.ok && destination.kind === 'tron';
 
     const onContinue = () => {
         if (!canContinue) return;
@@ -138,22 +159,34 @@ export default function UsdtSend() {
 
     // One line, and the amount's problem comes first: it is the field the
     // keypad is pointed at.
-    let hint = 'The Tron network cost is covered, so this is exactly what arrives.';
+    let hint = 'The network fee is covered, so this is exactly what arrives.';
     let hintIsWarning = false;
     if (!account) {
         // Only reachable if the Hot Vault goes while this screen is open: the
         // card that leads here needs one to exist.
         hint = 'Your USDT comes from your Hot Vault, and this phone no longer has one.';
         hintIsWarning = true;
+    } else if (terms === null) {
+        hint = 'Checking the network fee...';
+    } else if (!terms.enabled) {
+        hint = 'Sending USDT is not available right now. Try again later.';
+        hintIsWarning = true;
     } else if (!amountCheck.ok && amountCheck.code === 'INSUFFICIENT_USDT') {
         hint = `That is more than your ${formatUsdtAmount(amountCheck.balance)} USDT.`;
+        hintIsWarning = true;
+    } else if (!amountCheck.ok && amountCheck.code === 'INSUFFICIENT_FOR_FEE') {
+        hint = `With the ${formatUsdtAmount(amountCheck.fee)} USDT network fee this needs ${formatUsdtAmount(amountCheck.total)} USDT, more than your ${formatUsdtAmount(amountCheck.balance)} USDT.`;
         hintIsWarning = true;
     } else if (!addressEmpty && destination.kind === 'invalid') {
         hint = describeSendDestinationProblem(destination.problem);
         hintIsWarning = true;
+    } else if (credit) {
+        hint = 'Your network fee is already paid, so this is exactly what arrives.';
+    } else if (feeDue) {
+        hint = `Network fee: ${formatUsdtAmount(feeDue)} USDT, paid from your balance. The amount you enter is what arrives.`;
     }
 
-    const canSendAll = balance !== null && new BigNumber(balance).isGreaterThan(0);
+    const canSendAll = balance !== null && new BigNumber(maxSendableAmount(balance, feeDue)).isGreaterThan(0);
 
     return (
         <ScreenLayout disableScroll showToolbar isBackButton title={`Send ${USDT_ASSET_LABEL}`}>

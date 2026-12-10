@@ -13,7 +13,7 @@
  *   - Nothing is logged.
  */
 
-import { TronApiError, postTronSend } from '../../src/api/tronAPIs';
+import { TronApiError, forgetTronSendTerms, getTronSendTerms, postTronSend } from '../../src/api/tronAPIs';
 import { deriveTronAccount } from '../../src/services/tron/keys';
 import { signUsdtTransfer } from '../../src/services/tron/transaction';
 
@@ -55,6 +55,7 @@ let fetchMock: jest.Mock;
 let logSpies: jest.SpyInstance[];
 
 beforeEach(() => {
+    forgetTronSendTerms();
     fetchMock = jest.fn();
     (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
     logSpies = (['log', 'warn', 'error'] as const).map(k => jest.spyOn(console, k).mockImplementation(() => undefined));
@@ -188,5 +189,92 @@ describe('postTronSend', () => {
             TronApiError,
         );
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('postTronSend, told what a transfer is for', () => {
+    const sent = () => respond(200, { txid: SIGNED.txID, energyRented: 65000, activated: false });
+    const body = () => JSON.parse((fetchMock.mock.calls[0] as [string, { body: string }])[1].body);
+
+    it('names a fee transfer', async () => {
+        fetchMock.mockResolvedValue(sent());
+        await postTronSend(SIGNED.transactionHex, ACCOUNT.publicKey, { meta: { purpose: 'fee' } });
+        expect(body()).toEqual({ transaction: SIGNED.transactionHex, publicKey: ACCOUNT.publicKey, purpose: 'fee' });
+    });
+
+    it('names a send and the fee it rides on, lower case', async () => {
+        fetchMock.mockResolvedValue(sent());
+        const feeTxID = 'AB'.repeat(32);
+        await postTronSend(SIGNED.transactionHex, ACCOUNT.publicKey, { meta: { purpose: 'send', feeTxID } });
+        expect(body()).toEqual({
+            transaction: SIGNED.transactionHex,
+            publicKey: ACCOUNT.publicKey,
+            purpose: 'send',
+            feeTxID: 'ab'.repeat(32),
+        });
+    });
+
+    it('refuses a fee id that is not a transaction id before calling out', async () => {
+        await expect(
+            postTronSend(SIGNED.transactionHex, ACCOUNT.publicKey, { meta: { purpose: 'send', feeTxID: 'nope' } }),
+        ).rejects.toBeInstanceOf(TronApiError);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['FEE_REQUIRED', 'FEE_PENDING'])('reads %s as a refusal', async code => {
+        fetchMock.mockResolvedValue(respond(402, { error: 'Fee', code }));
+        expect(await send()).toEqual({ outcome: 'refused', code });
+    });
+});
+
+describe('getTronSendTerms', () => {
+    const FEE_ADDRESS = ACCOUNT.address;
+
+    it('asks the backend and reads the fee and where it goes', async () => {
+        fetchMock.mockResolvedValue(respond(200, { enabled: true, feeUsdt: 2, feeAddress: FEE_ADDRESS }));
+        expect(await getTronSendTerms()).toEqual({ enabled: true, feeUsdt: '2', feeAddress: FEE_ADDRESS });
+        const [url, init] = fetchMock.mock.calls[0] as [string, { method: string }];
+        expect(url).toBe('https://cypherbox-backend.onrender.com/tron/send-terms');
+        expect(init.method).toBe('GET');
+    });
+
+    it('reuses enabled terms rather than asking again', async () => {
+        fetchMock.mockResolvedValue(respond(200, { enabled: true, feeUsdt: '1.5', feeAddress: FEE_ADDRESS }));
+        await getTronSendTerms();
+        await getTronSendTerms();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads sends being off, and asks again next time', async () => {
+        fetchMock.mockResolvedValue(respond(200, { enabled: false }));
+        expect(await getTronSendTerms()).toEqual({ enabled: false });
+        expect(await getTronSendTerms()).toEqual({ enabled: false });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads a zero fee as free sends, with no address needed', async () => {
+        fetchMock.mockResolvedValue(respond(200, { enabled: true, feeUsdt: 0 }));
+        expect(await getTronSendTerms()).toEqual({ enabled: true, feeUsdt: '0', feeAddress: null });
+    });
+
+    it.each([
+        ['a missing route', page(404)],
+        ['a server error', page(500)],
+        ['no enabled flag', respond(200, { feeUsdt: 2, feeAddress: FEE_ADDRESS })],
+        ['a fee with no address', respond(200, { enabled: true, feeUsdt: 2 })],
+        ['an address that is not Tron', respond(200, { enabled: true, feeUsdt: 2, feeAddress: '0x' + 'a'.repeat(40) })],
+        ['a negative fee', respond(200, { enabled: true, feeUsdt: -1, feeAddress: FEE_ADDRESS })],
+        ['an absurd fee', respond(200, { enabled: true, feeUsdt: 21, feeAddress: FEE_ADDRESS })],
+        ['a fee finer than USDT', respond(200, { enabled: true, feeUsdt: '0.0000001', feeAddress: FEE_ADDRESS })],
+        ['a fee that is not a number', respond(200, { enabled: true, feeUsdt: 'two', feeAddress: FEE_ADDRESS })],
+    ])('treats %s as sends being off, and does not remember it', async (_name, answer) => {
+        fetchMock.mockResolvedValueOnce(answer).mockResolvedValueOnce(respond(200, { enabled: true, feeUsdt: 2, feeAddress: FEE_ADDRESS }));
+        expect(await getTronSendTerms()).toEqual({ enabled: false });
+        expect(await getTronSendTerms()).toEqual({ enabled: true, feeUsdt: '2', feeAddress: FEE_ADDRESS });
+    });
+
+    it('treats a backend that cannot be reached as sends being off', async () => {
+        fetchMock.mockRejectedValue(new TypeError('Network request failed'));
+        expect(await getTronSendTerms()).toEqual({ enabled: false });
     });
 });

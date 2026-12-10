@@ -14,6 +14,7 @@
 
 import {
     checkSendAmount,
+    maxSendableAmount,
     classifyTronSendDestination,
     describeSendDestinationProblem,
     isSendableDestination,
@@ -119,6 +120,43 @@ describe('checkSendAmount', () => {
 
     it('lets an amount through when the balance could not be read', () => {
         expect(checkSendAmount('1000000', { balance: null })).toEqual({ ok: true });
+        expect(checkSendAmount('1000000', { balance: null, fee: '2' })).toEqual({ ok: true });
+    });
+
+    it('needs the balance to cover the fee as well, and names the fee as the problem', () => {
+        expect(checkSendAmount('23', { balance: '25', fee: '2' })).toEqual({ ok: true });
+        expect(checkSendAmount('24', { balance: '25', fee: '2' })).toEqual({
+            ok: false,
+            code: 'INSUFFICIENT_FOR_FEE',
+            balance: '25',
+            fee: '2',
+            total: '26',
+        });
+        // Over the balance on its own is still the amount's problem.
+        expect(checkSendAmount('26', { balance: '25', fee: '2' })).toMatchObject({ code: 'INSUFFICIENT_USDT' });
+    });
+
+    it('charges no fee when there is none', () => {
+        expect(checkSendAmount('25', { balance: '25', fee: null })).toEqual({ ok: true });
+        expect(checkSendAmount('25', { balance: '25', fee: '0' })).toEqual({ ok: true });
+    });
+});
+
+describe('maxSendableAmount', () => {
+    it('is the balance less the fee, and the whole balance with no fee', () => {
+        expect(maxSendableAmount('25', '2')).toBe('23');
+        expect(maxSendableAmount('25.5', '2')).toBe('23.5');
+        expect(maxSendableAmount('25')).toBe('25');
+        expect(maxSendableAmount('25', null)).toBe('25');
+    });
+
+    it('is zero when the balance does not cover the fee', () => {
+        expect(maxSendableAmount('2', '2')).toBe('0');
+        expect(maxSendableAmount('1.5', '2')).toBe('0');
+    });
+
+    it('never goes finer than USDT', () => {
+        expect(maxSendableAmount('10.0000005', '0.0000001')).toBe('10');
     });
 });
 

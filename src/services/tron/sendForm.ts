@@ -204,25 +204,69 @@ export type SendAmountCheck =
     | { readonly ok: true }
     | { readonly ok: false; readonly code: 'EMPTY' }
     /** More than the wallet holds. */
-    | { readonly ok: false; readonly code: 'INSUFFICIENT_USDT'; readonly balance: string };
+    | { readonly ok: false; readonly code: 'INSUFFICIENT_USDT'; readonly balance: string }
+    /** Within the balance, but not once the network fee is added. */
+    | {
+          readonly ok: false;
+          readonly code: 'INSUFFICIENT_FOR_FEE';
+          readonly balance: string;
+          readonly fee: string;
+          /** The amount plus the fee, which is what the balance must cover. */
+          readonly total: string;
+      };
+
+export type SendAmountLimits = {
+    readonly balance: string | null;
+    /**
+     * The network fee the sender pays on top, in USDT, when there is one and it
+     * is not already paid. The fee leaves the same balance as the amount, so
+     * the two together are what it must cover.
+     */
+    readonly fee?: string | null;
+};
 
 /**
  * Whether an amount can be sent.
  *
  * There is no minimum: unlike a swap, a plain transfer has no venue floor, and
- * the network cost does not come out of the amount. The balance is optional:
- * when it could not be read the amount is let through, and the send itself
- * checks it against the chain before anything is signed.
+ * the network fee does not come out of the amount. It comes out of the balance
+ * beside it, so the balance must cover both, and a shortfall is named for
+ * what it is: the fee, not the amount. The balance is optional: when it could
+ * not be read the amount is let through, and the send itself checks it against
+ * the chain before anything is signed.
  */
-export function checkSendAmount(amount: string, limits: { readonly balance: string | null }): SendAmountCheck {
+export function checkSendAmount(amount: string, limits: SendAmountLimits): SendAmountCheck {
     const n = new BigNumber(amount);
     if (!amount || !n.isFinite() || !n.isGreaterThan(0)) {
         return { ok: false, code: 'EMPTY' };
     }
-    if (limits.balance !== null && n.isGreaterThan(limits.balance)) {
-        return { ok: false, code: 'INSUFFICIENT_USDT', balance: new BigNumber(limits.balance).toFixed() };
+    if (limits.balance === null) {
+        return { ok: true };
+    }
+    const balance = new BigNumber(limits.balance);
+    if (n.isGreaterThan(balance)) {
+        return { ok: false, code: 'INSUFFICIENT_USDT', balance: balance.toFixed() };
+    }
+    const fee = limits.fee ? new BigNumber(limits.fee) : new BigNumber(0);
+    if (fee.isFinite() && fee.isGreaterThan(0) && n.plus(fee).isGreaterThan(balance)) {
+        return {
+            ok: false,
+            code: 'INSUFFICIENT_FOR_FEE',
+            balance: balance.toFixed(),
+            fee: fee.toFixed(),
+            total: n.plus(fee).toFixed(),
+        };
     }
     return { ok: true };
+}
+
+/**
+ * The most that can be sent from a balance once the fee is set aside: what
+ * "Send all" fills in. Zero when the balance does not even cover the fee.
+ */
+export function maxSendableAmount(balance: string, fee?: string | null): string {
+    const left = new BigNumber(balance).minus(fee ? new BigNumber(fee) : 0);
+    return left.isFinite() && left.isGreaterThan(0) ? left.decimalPlaces(USDT_DECIMALS, BigNumber.ROUND_DOWN).toFixed() : '0';
 }
 
 /**
