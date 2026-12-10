@@ -15,6 +15,7 @@ import {
     StrikeFull,
 } from '@Cypher/assets/images';
 import { colors } from '@Cypher/style-guide';
+import { isStrikeInBuild } from '@Cypher/services/buildFlavor';
 import loc from '../../../../loc';
 
 /**
@@ -123,7 +124,10 @@ export default function ScanWithPicker({ visible, forLink = false, onClose, onSe
                         {forLink ? loc.cypherbox.scan_with.link_subtitle : loc.cypherbox.scan_with.subtitle}
                     </Text>
 
-                    {rows.map((row) => {
+                    {/* A rail the user has not connected is listed dimmed. Strike is
+                        left out altogether in a build made without it
+                        (services/buildFlavor): there is nothing to connect. */}
+                    {rows.filter((row) => row.key !== 'strike' || isStrikeInBuild()).map((row) => {
                         const enabled = available[row.key];
                         return (
                             <TouchableOpacity

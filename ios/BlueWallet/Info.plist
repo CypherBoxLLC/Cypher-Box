@@ -45,6 +45,10 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CypherSourceCommit</key>
+	<string>$(CYPHER_SOURCE_COMMIT)</string>
+	<key>CypherStrikeRail</key>
+	<string>$(CYPHER_STRIKE_RAIL)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationCategoryType</key>

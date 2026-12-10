@@ -47,11 +47,18 @@
  * Geo-blocking is bypassed in `__DEV__` builds so testers can verify
  * multi-jurisdiction behaviour without a foreign SIM or a VPN. Release
  * builds run the real check.
+ *
+ * --- Build flavor -----------------------------------------------------
+ * An iOS build can be made without the Strike rail (services/buildFlavor).
+ * In that build isStrikeAllowed() is false in every country, and the dev
+ * bypass does not change that: the flavor is checked first.
  */
 
 import { AppState, NativeModules, Platform } from 'react-native';
 import * as RNLocalize from 'react-native-localize';
 import { MMKV } from 'react-native-mmkv';
+
+import { isStrikeInBuild } from './buildFlavor';
 
 /** ISO 3166-1 alpha-2 (device region) and alpha-3 (App Store storefront). */
 type CountryCodes = readonly [alpha2: string, alpha3: string];
@@ -514,9 +521,14 @@ export function isCoinosAllowed(): boolean {
  *
  * Same visibility-only contract as isCoinosAllowed(): a user who
  * connected Strike before this build keeps a read-only card with their
- * balance until the Strike session expires.
+ * balance until the Strike session expires. The one exception is an iOS
+ * build made without the Strike rail, where the saved session is signed
+ * out at start-up instead (see authStore), so no card remains.
  */
 export function isStrikeAllowed(): boolean {
+    // A build made without the Strike rail has none in any country, and
+    // a dev build of it has none either.
+    if (!isStrikeInBuild()) return false;
     if (__DEV__) return true;
     if (Platform.OS !== 'ios') {
         // STRIKE_COUNTRIES leaves out the EEA, the UK, India and South

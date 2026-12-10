@@ -75,6 +75,14 @@ jest.mock('../../blue_modules/hapticFeedback', () => ({ __esModule: true, defaul
 jest.mock('../../blue_modules/notifications', () => ({ __esModule: true, default: { unsubscribe: jest.fn() } }));
 jest.mock('../../src/helpers/prompt', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../src/stores/eventLogStore', () => ({ recordEvent: jest.fn() }));
+// Stands in for services/buildFlavor: whether this build was made with the Strike rail.
+const mockBuild = { strikeInBuild: true };
+jest.mock('@Cypher/services/buildFlavor', () => ({
+    isStrikeInBuild: () => mockBuild.strikeInBuild,
+    strikeCopy: (withStrike: unknown, withoutStrike: unknown) => (mockBuild.strikeInBuild ? withStrike : withoutStrike),
+    railsInBuild: (rails: unknown[]) => rails,
+    buildFlavorTag: () => '',
+}));
 // a copy of the seed in the Keychain from before, which the signer offers to remove, and which won't go
 jest.mock('../../src/services/hotVaultKeychain', () => ({
     backupHotVaultSeedWithMeta: jest.fn(),
@@ -295,6 +303,19 @@ describe('the Offline Seed-Signer in Arabic', () => {
         const lines = read(await draw(<SeedSignerGate />));
         expect(lines.join('\n')).toContain('3 من المحافظ أو الخزائن، وحساب Strike أو CoinOS، وخزنة Bark.');
         expect(englishIn(lines)).toEqual([]);
+
+        // a build made without the Strike rail names CoinOS alone
+        mockBuild.strikeInBuild = false;
+        useAuthStore.setState({ isStrikeAuth: false, isAuth: true } as any);
+        try {
+            const without = read(await draw(<SeedSignerGate />));
+            expect(without.join('\n')).toContain('3 من المحافظ أو الخزائن، وحساب CoinOS، وخزنة Bark.');
+            expect(without.join('\n')).not.toContain('Strike');
+            expect(englishIn(without)).toEqual([]);
+        } finally {
+            mockBuild.strikeInBuild = true;
+            useAuthStore.setState({ isAuth: false } as any);
+        }
     });
 
     it('shows making a seed, its backup and its public key in Arabic', async () => {

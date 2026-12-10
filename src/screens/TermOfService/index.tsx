@@ -5,12 +5,16 @@ import React from 'react';
 import { View, StyleSheet, ScrollView, Linking } from 'react-native';
 import loc from '../../../loc';
 import TermsArabic from './TermsArabic';
+import { isStrikeInBuild, strikeCopy } from '@Cypher/services/buildFlavor';
+import { tosSection } from './sections';
 
 const ASP_TERMS_URL = 'https://second.tech/terms';
 
 const TermsOfService = () => {
     // Arabic shows its translation first, then the English text below it.
     const isArabic = loc.getLanguage() === 'ar';
+    // A build made without the Strike rail leaves out the passages that describe Strike (see sections.ts).
+    const strikeInBuild = isStrikeInBuild();
 
     const openAspTerms = () => {
         Linking.openURL(ASP_TERMS_URL);
@@ -52,7 +56,7 @@ const TermsOfService = () => {
                     </Text>
                     <View style={styles.listContainer}>
                         <Text style={styles.listItem}>• CoinOS: A Lightning Network service provider accessible via username and password authentication.</Text>
-                        <Text style={styles.listItem}>• Strike: A regulated cryptocurrency exchange accessible via OAuth 2.0 authentication.</Text>
+                        {strikeInBuild && <Text style={styles.listItem}>• Strike: A regulated cryptocurrency exchange accessible via OAuth 2.0 authentication.</Text>}
                     </View>
                     <Text style={styles.paragraph}>
                         Availability differs by region. CoinOS is not available in the European Economic Area and its features are hidden in those regions. If you connected a CoinOS account before this restriction took effect, your balance remains with CoinOS and is unaffected by it, and you can continue to access that account directly at coinos.io. The self-custodial features of Cypher Box, including the hot and cold storage Vaults and the Bark Vault, are not affected.
@@ -77,6 +81,8 @@ const TermsOfService = () => {
                     </Text>
                 </View>
 
+                {/* Only in a build with the Strike rail: see sections.ts. */}
+                {strikeInBuild && (
                 <View style={styles.section}>
                     <Text style={styles.subHeader}>2. Crypto Exchanges</Text>
                     <Text style={styles.paragraph}>
@@ -86,9 +92,10 @@ const TermsOfService = () => {
                         Cypher Box LLC is not liable for any financial losses due to a failure or error in executing any trade happening between you and a cryptocurrency exchange available through our app.
                     </Text>
                 </View>
+                )}
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>3. Self-Custodial Vault(s)</Text>
+                    <Text style={styles.subHeader}>{tosSection(3)}. Self-Custodial Vault(s)</Text>
                     <Text style={styles.paragraph}>
                         Cypher Box enables you to create single, hierarchical deterministic (HD), non-custodial wallet(s) (referred to as "Vault(s)") for Bitcoin. You can use these Vaults to withdraw from your Lightning Account(s), store, send, and receive the digital asset Bitcoin only (BTC). Section 5 below describes a separate non-custodial Lightning offering, the Bark Vault, which uses its own seedphrase and refresh mechanism.
                     </Text>
@@ -116,7 +123,7 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>4. UTXO Capsules, Top-Up, and Withdraw Functions</Text>
+                    <Text style={styles.subHeader}>{tosSection(4)}. UTXO Capsules, Top-Up, and Withdraw Functions</Text>
                     <Text style={styles.paragraph}>
                         Cypher Box allows you to view and manage individual unspent transaction outputs ("UTXOs"), referred to in the app as "Capsules." When sending bitcoin from a Vault or topping up a Lightning Account from a Vault, you may be prompted to select specific Capsules to include in the transaction.
                     </Text>
@@ -132,7 +139,7 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>5. Non-Custodial Lightning Vault (Bark Vault)</Text>
+                    <Text style={styles.subHeader}>{tosSection(5)}. Non-Custodial Lightning Vault (Bark Vault)</Text>
                     <Text style={styles.paragraph}>
                         Cypher Box enables you to create a non-custodial Lightning wallet (the "Bark Vault") that participates in a shared-signing Bitcoin protocol coordinated by a third-party Ark Service Provider ("ASP"). The ASP currently used by the Bark Vault is TwoND, Inc., doing business as Second ("Second"), which operates the Ark server at ark.second.tech.
                     </Text>
@@ -219,21 +226,21 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>6. Supported Digital Assets</Text>
+                    <Text style={styles.subHeader}>{tosSection(6)}. Supported Digital Assets</Text>
                     <Text style={styles.paragraph}>
                         Our Services are for use with Bitcoin (BTC) only and any other digital assets we may explicitly decide to support in the future at our discretion ("Digital Assets"). We have no obligation to support any digital assets (including but not limited to any forkcoins, altcoins, airdrops, or any other digital assets however named) other than Bitcoin or any other digital asset we may explicitly decide to support in the future at our discretion. We assume no responsibility or liability in connection with any attempt to use your Vault for digital assets that we do not support.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>7. Responsibility for Lightning Account(s) Credentials, Vault(s) Backup Seedphrases, Passwords, and Other Authentication Means</Text>
+                    <Text style={styles.subHeader}>{tosSection(7)}. Responsibility for Lightning Account(s) Credentials, Vault(s) Backup Seedphrases, Passwords, and Other Authentication Means</Text>
                     <Text style={styles.paragraph}>
                         Our Services provide a number of ways for you to secure your funds and help ensure you, and only you, are able to access and transact through Lightning Accounts and Vaults. These features include API authentication tokens, backup seedphrases, passwords, biometrics, among other features.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>8. Mnemonics and Catastrophic Impact of Their Loss or Misappropriation</Text>
+                    <Text style={styles.subHeader}>{tosSection(8)}. Mnemonics and Catastrophic Impact of Their Loss or Misappropriation</Text>
                     <Text style={styles.paragraph}>
                         If you use our Services to create a Vault, the software will use an algorithm to generate a random 12-word phrase as a seed to a BIP39 hierarchical wallet. This 12-word phrase is called a backup seedphrase, and if reproduced exactly, stores all the information needed to recover your Vault(s) if access through the App or phone password, Face ID, or other authentication means is lost or otherwise not available.
                     </Text>
@@ -253,26 +260,26 @@ const TermsOfService = () => {
                         You may also optionally protect a hot storage Vault with a BIP39 passphrase (sometimes called a "25th word"). A passphrase is applied on top of your 12-word seedphrase. The App keeps the passphrase on your device, with the Vault, so that the Vault can work. The App NEVER sends it to Cypher Box LLC or to any third party, NEVER displays it after creation, and NEVER includes it in the copy of your seedphrase that the App saves in the Keychain or Keystore. If you back up an iPhone with iCloud Backup or an encrypted computer backup, that backup includes the Vault and its passphrase. Because the passphrase is kept on your device, it protects your written backup of the seedphrase, not the device itself or its backups. Recovering a passphrase-protected Vault requires BOTH the exact 12-word seedphrase AND the exact passphrase, which is case-sensitive and space-sensitive. If you permanently forget or lose your passphrase, you will NEVER be able to recover any cryptocurrency in that Vault EVEN IF you still possess the correct 12-word seedphrase, and you will suffer a complete, irrecoverable, and catastrophic loss of all Digital Assets in that Vault. It is your responsibility to memorize your passphrase, to write it down, and to keep that record in a different place from your seedphrase backup. Cypher Box LLC does not store, have access to, or have any means of recovering your passphrase, and has no responsibility and will not be liable for any loss or damage you suffer from the loss or misappropriation of your passphrase.
                     </Text>
                     <Text style={styles.paragraph}>
-                        The same risks and responsibilities apply to the seedphrase of any Bark Vault you create under Section 5. The Bark Vault seedphrase is generated and stored separately from your other Vault seedphrases. The optional encrypted cloud backup described in Section 5 is provided for your convenience and does not change the foregoing: Cypher Box LLC does not have access to the backup file or the encryption key, and is not liable for any loss arising from the loss of access to your cloud storage account, the loss of the encryption material protecting the backup, or any failure of the cloud storage service.
+                        The same risks and responsibilities apply to the seedphrase of any Bark Vault you create under Section {tosSection(5)}. The Bark Vault seedphrase is generated and stored separately from your other Vault seedphrases. The optional encrypted cloud backup described in Section 5 is provided for your convenience and does not change the foregoing: Cypher Box LLC does not have access to the backup file or the encryption key, and is not liable for any loss arising from the loss of access to your cloud storage account, the loss of the encryption material protecting the backup, or any failure of the cloud storage service.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>9. Third-Party Integrations</Text>
+                    <Text style={styles.subHeader}>{tosSection(9)}. Third-Party Integrations</Text>
                     <Text style={styles.paragraph}>
-                        Our Services support or are integrated with third-party services, including but not limited to CoinOS, Strike, the Ark Service Provider used by the Bark Vault (Second, at https://second.tech/terms), the ASP's SDK that runs locally on your device, and Google reCAPTCHA (used during CoinOS authentication). We are not responsible for any third-party services and will not be liable for any loss or damage caused by third-party services. Your use of third-party services through our app is also subject to those services' own terms of service and privacy policies, which are agreements between you and that third party rather than between you and Cypher Box LLC. You are responsible for reading them.
+                        Our Services support or are integrated with third-party services, including but not limited to CoinOS, {strikeCopy('Strike, ', '')}the Ark Service Provider used by the Bark Vault (Second, at https://second.tech/terms), the ASP's SDK that runs locally on your device, and Google reCAPTCHA (used during CoinOS authentication). We are not responsible for any third-party services and will not be liable for any loss or damage caused by third-party services. Your use of third-party services through our app is also subject to those services' own terms of service and privacy policies, which are agreements between you and that third party rather than between you and Cypher Box LLC. You are responsible for reading them.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>10. Exchange Rates and Price Display</Text>
+                    <Text style={styles.subHeader}>{tosSection(10)}. Exchange Rates and Price Display</Text>
                     <Text style={styles.paragraph}>
                         Our Services display bitcoin-to-fiat exchange rates obtained from third-party sources including our integrated custodians. These rates are provided for informational purposes only and may not reflect real-time market prices. Cypher Box LLC makes no guarantees regarding the accuracy, timeliness, or completeness of any displayed exchange rates. Rates used in automated threshold calculations, transaction previews, or balance displays may differ from rates available elsewhere. Cypher Box LLC is not liable for any financial loss arising from reliance on displayed exchange rates or from discrepancies between displayed rates and actual transaction rates applied by custodians.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>11. Changes to or Termination of Our Services</Text>
+                    <Text style={styles.subHeader}>{tosSection(11)}. Changes to or Termination of Our Services</Text>
                     <Text style={styles.paragraph}>
                         We may add or remove functions or features of our Services. You can stop using our Services at any time. We may stop providing our Services at any time at our discretion. If we stop providing our Services, for whatever reason, we will endeavor to provide advance notice to you. However, we will have no obligation to do so.
                     </Text>
@@ -282,14 +289,14 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>12. Your Compliance with Applicable Laws</Text>
+                    <Text style={styles.subHeader}>{tosSection(12)}. Your Compliance with Applicable Laws</Text>
                     <Text style={styles.paragraph}>
                         You represent and warrant that you are using the Services, including any non-custodial Vault, in accordance with applicable law, and not for any purpose not in compliance with applicable law, including but not limited to illegal gambling, fraud, money laundering, or terrorist activities.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>13. Limitation of Liability</Text>
+                    <Text style={styles.subHeader}>{tosSection(13)}. Limitation of Liability</Text>
                     <Text style={styles.paragraph}>
                         In no event will Cypher Box LLC, its directors, officers, employees, suppliers, agents, or affiliates be liable for any loss or damages, including without limitation direct, indirect, special, consequential, exemplary, or punitive loss or damages, arising from or related to your use of the Services or a Vault, including but not limited to loss of or inability to access or transact data, profit, Digital Assets, or other digital assets or cryptocurrency.
                     </Text>
@@ -326,14 +333,14 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>14. Indemnification</Text>
+                    <Text style={styles.subHeader}>{tosSection(14)}. Indemnification</Text>
                     <Text style={styles.paragraph}>
                         You will hold harmless and indemnify Cypher Box LLC, its directors, officers, employees, suppliers, agents, or affiliates from and against any claim, suit, or action arising from or related to your use of the Services, including Lightning Account(s) and Vault(s), or violation of this Agreement, including any liability arising from claims, losses, damages, suits, judgments, litigation costs, and attorneys' fees.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>15. What Cypher Box LLC Does Not Do</Text>
+                    <Text style={styles.subHeader}>{tosSection(15)}. What Cypher Box LLC Does Not Do</Text>
                     <Text style={styles.paragraph}>
                         We do not issue or put into circulation a digital currency or redeem or withdraw from circulation digital currency. We do not have access to your Lightning Account(s), your Vault(s), or any Digital Assets stored in them. Any Digital Assets stored using the Services are not in our control.
                     </Text>
@@ -349,14 +356,14 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>16. Information on Our Website</Text>
+                    <Text style={styles.subHeader}>{tosSection(16)}. Information on Our Website</Text>
                     <Text style={styles.paragraph}>
                         The information contained on our website is for general information purposes only. The information is provided by Cypher Box LLC and while we endeavor to keep the information up to date and correct, we make no representations or warranties of any kind, express or implied, about the completeness, accuracy, reliability, suitability, or availability with respect to the website or the information, products, services, or related graphics contained on the website for any purpose. Any reliance you place on such information is therefore strictly at your own risk.
                     </Text>
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>17. Governing Law and Dispute Resolution</Text>
+                    <Text style={styles.subHeader}>{tosSection(17)}. Governing Law and Dispute Resolution</Text>
                     <Text style={styles.paragraph}>
                         This Agreement shall be governed by and construed in accordance with the laws of the State of Delaware, USA, without regard to its conflict of law provisions.
                     </Text>
@@ -381,7 +388,7 @@ const TermsOfService = () => {
                 </View>
 
                 <View style={styles.section}>
-                    <Text style={styles.subHeader}>18. Miscellaneous</Text>
+                    <Text style={styles.subHeader}>{tosSection(18)}. Miscellaneous</Text>
                     <Text style={styles.paragraph}>
                         No action or inaction by Cypher Box LLC will be considered a waiver of any right or obligation by Cypher Box LLC.
                     </Text>
@@ -425,7 +432,7 @@ const TermsOfService = () => {
                     </Text>
                     <View style={styles.listContainer}>
                         <Text style={styles.listItem}>• CoinOS credentials (username and password): stored in the iOS Keychain / Android Keystore</Text>
-                        <Text style={styles.listItem}>• Authentication tokens for CoinOS and Strike: stored in encrypted local storage</Text>
+                        <Text style={styles.listItem}>• Authentication tokens for {strikeCopy('CoinOS and Strike', 'CoinOS')}: stored in encrypted local storage</Text>
                         <Text style={styles.listItem}>• Vault private keys and seedphrases: stored in encrypted local storage</Text>
                         <Text style={styles.listItem}>• A backup copy of your Hot Vault seedphrases: stored in the iOS Keychain / Android Keystore. Reading it needs Face ID, Touch ID, a fingerprint or your device passcode. It is never synced to iCloud. On iOS it stays on the device after you delete the vault or the app, so you can recover the vault from it, until you delete it in the app or turn off your device passcode. On Android it is removed when you uninstall the app.</Text>
                         <Text style={styles.listItem}>• Bark Vault private keys and seedphrase: stored in the iOS Keychain / Android Keystore</Text>
@@ -466,9 +473,11 @@ const TermsOfService = () => {
                     <Text style={styles.paragraph}>
                         If Bark Vault reminders are enabled, the app sends the relay server your device push token and a single timestamp, being the earliest expiry among your VTXOs, so the server can wake your device in time to refresh. No addresses, balances, amounts, VTXO identifiers, or other wallet-identifying data are sent with it. This is governed by its own preference, separate from the on-chain notifications described above.
                     </Text>
+                    {strikeInBuild && (
                     <Text style={styles.paragraph}>
                         If you choose to log in to Strike, Cypher Box operates an OAuth 2.0 authentication server that temporarily processes your Strike OAuth session data during the authentication handshake. This data is used solely to complete the authentication process. We do not persistently store your Strike credentials or session data on our servers.
                     </Text>
+                    )}
                 </View>
 
                 <View style={styles.section}>
@@ -482,12 +491,16 @@ const TermsOfService = () => {
                     <Text style={styles.paragraph}>
                         CoinOS may collect your username, transaction history, and account activity. Please refer to CoinOS's own privacy policy for details.
                     </Text>
+                    {strikeInBuild && (
+                    <>
                     <Text style={[styles.paragraph, styles.bold]}>
                         Strike (when you log in to a Strike account):
                     </Text>
                     <Text style={styles.paragraph}>
                         Strike may collect personal and financial data in accordance with their regulatory obligations. Please refer to Strike's own privacy policy for details.
                     </Text>
+                    </>
+                    )}
                     <Text style={[styles.paragraph, styles.bold]}>
                         Google reCAPTCHA (during CoinOS login):
                     </Text>
@@ -514,7 +527,7 @@ const TermsOfService = () => {
                         Reading the Bitcoin Network also requires querying it. To display balances and construct transactions, your device queries public block explorer services that Cypher Box LLC does not operate, currently a service operated by Blockstream. Those queries reveal to the provider, and to anyone able to observe the connection, that a device at your IP address is interested in specific Bitcoin addresses and transactions. The same is true of the Bark Vault, which queries a block explorer on every open and on a recurring basis while the app is in use. We do not control what those providers log or how long they retain it. Using a VPN or Tor changes what your IP address reveals but does not change which addresses are queried.
                     </Text>
                     <Text style={styles.paragraph}>
-                        Your Hot Vault and Cold Vault addresses, balances and transactions are read through an Electrum server, and the transactions you send are broadcast through it. Unless you connect your own server in the app's settings, the app uses one picked at random from a built-in list of public servers that Cypher Box LLC does not operate, currently: electrum1.bluewallet.io, mainnet.foundationdevices.com, electrum.acinq.co, electrum.bitaroo.net, bitcoin.lukechilds.co and electrum.jochen-hoenicke.de. That server learns every address in your Vaults, can link them to each other and to your IP address, and sees the transactions you send. We do not control what those servers log or how long they keep it. To avoid this, connect your own Electrum server or node.
+                        Your Hot Vault and Cold Vault addresses, balances and transactions are read through an Electrum server, and the transactions you send are broadcast through it. Unless you connect your own server in the app's settings, the app uses one picked at random from a built-in list of public servers that Cypher Box LLC does not operate, currently: mainnet-0.foundation.xyz, electrum.acinq.co, electrum.blockstream.info and electrum2.bluewallet.io. That server learns every address in your Vaults, can link them to each other and to your IP address, and sees the transactions you send. We do not control what those servers log or how long they keep it. To avoid this, connect your own Electrum server or node.
                     </Text>
                 </View>
 
@@ -528,7 +541,7 @@ const TermsOfService = () => {
                 <View style={styles.section}>
                     <Text style={styles.subHeader}>7. Data Retention</Text>
                     <Text style={styles.paragraph}>
-                        Locally stored data remains on your device until you uninstall the app or clear its data. The exception is data in the iOS Keychain, such as the Hot Vault seedphrase copy, which iOS keeps after the app is deleted until you delete it in the app. Our notification relay server keeps your device push token and the Bitcoin addresses, script hashes and transaction identifiers it watches for as long as it needs them to send your notifications; deleting a Hot Vault in the app removes its addresses. Data sent to our OAuth server is not kept beyond the active session.
+                        Locally stored data remains on your device until you uninstall the app or clear its data. The exception is data in the iOS Keychain, such as the Hot Vault seedphrase copy, which iOS keeps after the app is deleted until you delete it in the app. Our notification relay server keeps your device push token and the Bitcoin addresses, script hashes and transaction identifiers it watches for as long as it needs them to send your notifications; deleting a Hot Vault in the app removes its addresses.{strikeCopy(' Data sent to our OAuth server is not kept beyond the active session.', '')}
                     </Text>
                 </View>
 

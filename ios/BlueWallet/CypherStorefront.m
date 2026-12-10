@@ -12,6 +12,19 @@ static NSString *CypherCurrentStorefrontCountry(void) {
     return code.length > 0 ? code : nil;
 }
 
+/**
+ * The build's Strike rail marker: the CypherStrikeRail value in Info.plist,
+ * which the CYPHER_STRIKE_RAIL build setting fills in when the app is
+ * built. nil when the key is missing or empty. JS treats only "enabled" as
+ * the rail being in the build (src/services/buildFlavor.ts).
+ */
+static NSString *CypherStrikeRailMarker(void) {
+    id value = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CypherStrikeRail"];
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *marker = (NSString *)value;
+    return marker.length > 0 ? marker : nil;
+}
+
 @implementation CypherStorefront
 
 RCT_EXPORT_MODULE();
@@ -24,7 +37,11 @@ RCT_EXPORT_MODULE();
 // synchronously during render without awaiting anything.
 - (NSDictionary *)constantsToExport {
     NSString *code = CypherCurrentStorefrontCountry();
-    return @{ @"countryCode": code ?: [NSNull null] };
+    NSString *strikeRail = CypherStrikeRailMarker();
+    return @{
+        @"countryCode": code ?: [NSNull null],
+        @"strikeRail": strikeRail ?: [NSNull null],
+    };
 }
 
 // Re-read on demand. The storefront can be unavailable for a moment right

@@ -11,6 +11,10 @@
  * JS surface (NativeModules.CypherStorefront):
  *   - countryCode            constant, read once at module init, or null
  *   - getCountryCode()       Promise<string | null>, re-reads on demand
+ *   - strikeRail             constant: the build's CypherStrikeRail value
+ *                            from Info.plist ("enabled"), or null. Fixed
+ *                            when the app is built; see
+ *                            src/services/buildFlavor.ts
  */
 @interface CypherStorefront : NSObject <RCTBridgeModule>
 @end

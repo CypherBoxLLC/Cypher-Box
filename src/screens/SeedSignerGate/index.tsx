@@ -5,6 +5,7 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { dispatchNavigate } from "@Cypher/helpers";
 import { dispatchReset } from "@Cypher/helpers/navigation";
 import useAuthStore from "@Cypher/stores/authStore";
+import { strikeCopy } from "@Cypher/services/buildFlavor";
 import { colors } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import loc from "../../../loc";
@@ -33,7 +34,7 @@ export default function SeedSignerGate() {
                 ? String(loc.formatString(loc.cypherbox.seed_signer.gate.has_vaults, { count: vaults }))
                 : loc.cypherbox.seed_signer.gate.has_some_vaults
             : null,
-        isAuth || isStrikeAuth ? loc.cypherbox.seed_signer.gate.has_account : null,
+        isAuth || isStrikeAuth ? strikeCopy(loc.cypherbox.seed_signer.gate.has_account, loc.cypherbox.seed_signer.gate.has_account_no_strike) : null,
         isArkAuth ? loc.cypherbox.seed_signer.gate.has_bark_vault : null,
     ].filter(Boolean) as string[];
     const empty = inApp.length === 0;

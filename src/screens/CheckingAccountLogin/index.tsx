@@ -7,6 +7,7 @@ import styles from "./styles";
 import { Button, ScreenLayout, Text } from "@Cypher/component-library";
 import { dispatchNavigate, openInAppBrowser } from "@Cypher/helpers";
 import { isCoinosAllowed, isStrikeAllowed } from "@Cypher/services/featureFlags";
+import { isStrikeInBuild } from "@Cypher/services/buildFlavor";
 import useRegionGate from "@Cypher/custom-hooks/useRegionGate";
 import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
 import useAuthStore from "@Cypher/stores/authStore";
@@ -269,7 +270,10 @@ export default function CheckingAccountLogin() {
   // of its row, so the section still explains itself.
   const showStrikeRow = !isStrikeAuth && !StrikeException;
   const showCoinosRow = !isAuth && !CoinosException;
-  const showStrikeNotice = !isStrikeAuth && StrikeException;
+  // The notice is for a region where Strike is not offered. A build made
+  // without the Strike rail (services/buildFlavor) has none anywhere, so it
+  // says nothing about it.
+  const showStrikeNotice = !isStrikeAuth && StrikeException && isStrikeInBuild();
   const showCoinosNotice = !isAuth && CoinosException;
   const showCustodial = showStrikeRow || showCoinosRow || showStrikeNotice || showCoinosNotice;
   const showArk = FEATURE_ARK_ENABLED && !isArkAuth;

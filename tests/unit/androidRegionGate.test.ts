@@ -54,7 +54,7 @@ function loadGate(constants: Signals | null, { os = 'android', storefront, local
         Platform: { OS: os },
         NativeModules: {
             CypherRegionSignals: constants === null ? undefined : { getConstants: () => constants, getSignals },
-            CypherStorefront: storefront === undefined ? undefined : { countryCode: storefront, getCountryCode },
+            CypherStorefront: storefront === undefined ? undefined : { countryCode: storefront, getCountryCode, strikeRail: 'enabled' },
         },
         AppState: {
             addEventListener: (_type: string, listener: (state: string) => void) => {

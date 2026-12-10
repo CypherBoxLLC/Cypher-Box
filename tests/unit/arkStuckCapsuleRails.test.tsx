@@ -29,6 +29,13 @@ jest.mock('@Cypher/services/featureFlags', () => ({
     getRegionGateVersion: () => mockGate.version,
 }));
 
+/** Stands in for services/buildFlavor: whether this build was made with the Strike rail. */
+const mockBuild = { strikeInBuild: true };
+
+jest.mock('@Cypher/services/buildFlavor', () => ({
+    isStrikeInBuild: () => mockBuild.strikeInBuild,
+}));
+
 jest.mock('../../src/stores/authStore', () => {
     const { create } = require('zustand');
     return {
@@ -112,6 +119,7 @@ beforeEach(() => {
     mockGate.allowed = false;
     mockGate.version = 0;
     mockGate.listeners.clear();
+    mockBuild.strikeInBuild = true;
     useAuthStore.setState({ isStrikeAuth: false, isAuth: false });
 });
 
@@ -161,5 +169,18 @@ describe('the stuck-capsule rescue rails', () => {
         });
         expect(disabled(tree, 'Strike')).toBe(true);
         expect(disabled(tree, 'Coinos')).toBe(true);
+    });
+
+    it('do not offer Strike at all, greyed out or not, in a build made without the Strike rail', async () => {
+        mockBuild.strikeInBuild = false;
+        mockGate.allowed = true;
+        useAuthStore.setState({ isStrikeAuth: true, isAuth: true });
+        const tree = await open();
+        const labels = tree.root
+            .findAll(node => node.props.accessibilityRole === 'radio' && typeof node.props.accessibilityLabel === 'string')
+            .map(node => node.props.accessibilityLabel);
+        expect(labels).toContain('Coinos');
+        expect(labels).not.toContain('Strike');
+        expect(disabled(tree, 'Coinos')).toBe(false);
     });
 });

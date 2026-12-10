@@ -3,6 +3,7 @@ import { Linking, ScrollView, StyleSheet, View } from "react-native";
 
 import { ScreenLayout, Text } from "@Cypher/component-library";
 import { colors } from "@Cypher/style-guide";
+import { strikeCopy } from "@Cypher/services/buildFlavor";
 import loc from "../../../../loc";
 
 const SECOND_FEES_URL = "https://second.tech/pricing";
@@ -155,7 +156,7 @@ export default function ArkCapsulesInfoScreen() {
 
                 <Section title={loc.cypherbox.ark.capsules_info.stuck_title}>
                     <Body>{loc.cypherbox.ark.capsules_info.stuck_body_1}</Body>
-                    <Body>{loc.cypherbox.ark.capsules_info.stuck_body_2}</Body>
+                    <Body>{strikeCopy(loc.cypherbox.ark.capsules_info.stuck_body_2, loc.cypherbox.ark.capsules_info.stuck_body_2_no_strike)}</Body>
                 </Section>
 
                 {/* Expiry stays the deadline everywhere on this screen. This
@@ -172,7 +173,7 @@ export default function ArkCapsulesInfoScreen() {
                     <Body>{loc.cypherbox.ark.capsules_info.exit_body_1}</Body>
                     <Body>{loc.cypherbox.ark.capsules_info.exit_body_2}</Body>
                     <Body>{loc.cypherbox.ark.capsules_info.exit_body_3}</Body>
-                    <Body>{loc.cypherbox.ark.capsules_info.exit_body_4}</Body>
+                    <Body>{strikeCopy(loc.cypherbox.ark.capsules_info.exit_body_4, loc.cypherbox.ark.capsules_info.exit_body_4_no_strike)}</Body>
                 </Section>
 
                 <Section title={loc.cypherbox.ark.capsules_info.colors_title}>
