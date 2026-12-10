@@ -5,7 +5,8 @@ import { stepSituation, type HomeNotice } from "@Cypher/services/homeNotices";
 import { Refresh } from "@Cypher/assets/images";
 import { ARK_REFRESH_MIN_SATS, FEATURE_ARK_ENABLED, areBgNotificationsEnabled, blocksToDays, cancelArkPendingRound, isVtxoMidRound, sumMidRoundVtxos } from "@Cypher/services/ark";
 import useAuthStore from "@Cypher/stores/authStore";
-import { FEATURE_USDT_ENABLED } from "@Cypher/services/tron/config";
+import { isUsdtAvailable } from "@Cypher/services/tron/config";
+import useRegionGate from "@Cypher/custom-hooks/useRegionGate";
 import { walletCanHoldUsdt } from "@Cypher/services/tron/account";
 import { deriveVaultConnectivity } from "@Cypher/services/ark/chainTipFreshness";
 import { arkBackupCoverage } from "@Cypher/services/ark/backupCoverage";
@@ -111,6 +112,9 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
         arkLastSyncedAt,
         arkSyncFailStreak,
     } = useAuthStore();
+    // Re-renders when the storefront or the phone's country signals land after
+    // the first render, so the USDT slide (isUsdtAvailable, below) follows them.
+    const regionGateVersion = useRegionGate();
 
     /**
      * Slow clock for the offline warning.
@@ -546,7 +550,10 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
         // the cheap half of that check: it reads the phrase without running
         // the derivation, which has no place on a render path. Without a vault
         // there is nothing to show here; the Hot Vault card advertises USDT.
-        const hasUsdt = FEATURE_USDT_ENABLED && walletCanHoldUsdt(wallet);
+        // isUsdtAvailable hides the slide where Flashnet refuses service;
+        // regionGateVersion in the dependency list re-runs this when the
+        // region read lands.
+        const hasUsdt = isUsdtAvailable() && walletCanHoldUsdt(wallet);
 
         const tabs: any = [];
         // Default-landing slide. When Strike is connected its fiat balance
@@ -674,6 +681,9 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
         // without it here the slide would not appear until something else
         // forced a rebuild.
         wallet,
+        // The region gate moves when a late storefront or SIM read changes
+        // what isUsdtAvailable() answers; the slide has to follow it.
+        regionGateVersion,
     ]);
 
     // Maps a tab's `key` to the wallet "kind" used to color the page-indicator

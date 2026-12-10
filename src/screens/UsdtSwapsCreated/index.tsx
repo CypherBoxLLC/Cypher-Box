@@ -4,7 +4,7 @@ import { ScrollView, View } from "react-native";
 import { Button, ScreenLayout, Text } from "@Cypher/component-library";
 import { UsdtWallet } from "@Cypher/components";
 import { dispatchReset } from "@Cypher/helpers/navigation";
-import { HOT_VAULT_FLOW_STEPS } from "@Cypher/services/tron/config";
+import { hotVaultFlowSteps } from "@Cypher/services/tron/config";
 import { colors } from "@Cypher/style-guide";
 
 import styles from "./styles";
@@ -35,8 +35,8 @@ export default function UsdtSwapsCreated() {
         <ScreenLayout
             disableScroll
             showToolbar
-            progress={HOT_VAULT_FLOW_STEPS - 1}
-            progressSteps={HOT_VAULT_FLOW_STEPS}
+            progress={hotVaultFlowSteps() - 1}
+            progressSteps={hotVaultFlowSteps()}
             color={[colors.usdt.light, colors.usdt.main]}
             isBackButton={false}
             isClose

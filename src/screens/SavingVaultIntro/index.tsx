@@ -17,7 +17,7 @@ import triggerHapticFeedback, {
   } from "../../../blue_modules/hapticFeedback";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import useAuthStore from "@Cypher/stores/authStore";
-import { HOT_VAULT_FLOW_STEPS } from "@Cypher/services/tron/config";
+import { hotVaultFlowSteps } from "@Cypher/services/tron/config";
 
 export default function SavingVaultIntro() {
     const [isLoading, setIsLoading] = useState(false)
@@ -252,7 +252,7 @@ export default function SavingVaultIntro() {
     };
   
     return (
-        <ScreenLayout showToolbar progress={0} progressSteps={HOT_VAULT_FLOW_STEPS} color={[colors.green, colors.green]}>
+        <ScreenLayout showToolbar progress={0} progressSteps={hotVaultFlowSteps()} color={[colors.green, colors.green]}>
             <Animated.View style={[styles.container, { transform: [{ translateY: contentLift }] }]}>
                 <View style={styles.innerView}>
                     <Text style={styles.title}>{signingMode ? loc.cypherbox.vault.saving_vault_intro.seed_title : loc.cypherbox.vault.saving_vault_intro.title}</Text>

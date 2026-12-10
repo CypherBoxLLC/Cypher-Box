@@ -11,7 +11,7 @@ import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import useAuthStore from "@Cypher/stores/authStore";
 import { backupHotVaultSeedWithMeta } from "@Cypher/services/hotVaultKeychain";
 import { recordEvent } from "@Cypher/stores/eventLogStore";
-import { HOT_VAULT_FLOW_STEPS } from "@Cypher/services/tron/config";
+import { hotVaultFlowSteps } from "@Cypher/services/tron/config";
 import { hotVaultKeychainText } from "@Cypher/helpers/hotVaultKeychainText";
 import loc from "../../../loc";
 
@@ -153,7 +153,7 @@ export default function SavingVault() {
         <ScreenLayout
             showToolbar
             progress={1}
-            progressSteps={HOT_VAULT_FLOW_STEPS}
+            progressSteps={hotVaultFlowSteps()}
             color={[colors.green, colors.green]}
             isBackButton={false}
             isClose

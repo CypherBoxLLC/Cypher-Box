@@ -78,6 +78,20 @@ const EEA: readonly CountryCodes[] = [
 const UK: readonly CountryCodes[] = [['GB', 'GBR']];
 
 /**
+ * Where Flashnet refuses service, from its Terms of Service (rev. 2026-08-14,
+ * read 2026-12-08): Cuba, Iran, North Korea, Syria, Belarus and Russia, plus
+ * the occupied regions of Ukraine (Crimea, Luhansk, Donetsk, Zaporizhzhia,
+ * Kherson). Those regions have no storefront or SIM country of their own, so
+ * Ukraine stays allowed and the regions are left to Flashnet's own checks.
+ * The USDT swaps settle through Flashnet Orchestra, so the swap surface is
+ * hidden where Flashnet would refuse the order anyway. Re-read the terms when
+ * Flashnet changes the list.
+ */
+const FLASHNET_RESTRICTED: readonly CountryCodes[] = [
+    ['CU', 'CUB'], ['IR', 'IRN'], ['KP', 'PRK'], ['SY', 'SYR'], ['BY', 'BLR'], ['RU', 'RUS'],
+];
+
+/**
  * Strike's published list of supported countries
  * (https://strike.me/support/where-is-strike-available/, read 2026-10-18),
  * minus the EEA, the UK, India and South Korea. Puerto Rico is listed by
@@ -109,6 +123,18 @@ const EEA_UK_ALPHA2 = alpha2([...EEA, ...UK]);
 const EEA_UK_ALPHA3 = alpha3([...EEA, ...UK]);
 const STRIKE_ALPHA2 = alpha2(STRIKE_COUNTRIES);
 const STRIKE_ALPHA3 = alpha3(STRIKE_COUNTRIES);
+const FLASHNET_RESTRICTED_ALPHA2 = alpha2(FLASHNET_RESTRICTED);
+const FLASHNET_RESTRICTED_ALPHA3 = alpha3(FLASHNET_RESTRICTED);
+
+/**
+ * Whether the USDT swaps are hidden in the EEA and the UK as well as where
+ * Flashnet refuses service. USDT is not an e-money token authorised under
+ * MiCA, EEA venues withdrew it from retail clients in 2025, Flashnet holds
+ * no authorisation anywhere, and App Review already placed this account
+ * under guideline 3.1.5(iii) for exchange features. Hidden by default, so the
+ * USDT card follows the CoinOS rule there; flip to `false` to show it.
+ */
+const USDT_HIDDEN_IN_EEA_UK = true;
 
 /**
  * Flip to `true` to hide CoinOS in every storefront rather than in the
@@ -502,4 +528,34 @@ export function isStrikeAllowed(): boolean {
     if (storefront === null || !STRIKE_ALPHA3.has(storefront)) return false;
     const region = getDeviceCountry();
     return !(region !== null && EEA_UK_ALPHA2.has(region));
+}
+
+/**
+ * Returns true when the USDT swap surfaces (the Home card, the line on the
+ * empty Hot Vault card, the screen after Hot Vault creation and its extra
+ * progress step) should be shown.
+ *
+ * Hidden where Flashnet refuses service (FLASHNET_RESTRICTED) and, while
+ * USDT_HIDDEN_IN_EEA_UK holds, in the EEA and the UK. Same visibility-only
+ * contract as the other gates: the Tron address still derives from the Hot
+ * Vault phrase, so a user who received USDT before travelling keeps the
+ * dollars and gets the card back where it is allowed. Fails closed when the
+ * device cannot be placed at all, like the other gates.
+ */
+export function isUsdtAllowed(): boolean {
+    if (__DEV__) return true;
+    if (Platform.OS !== 'ios') {
+        const countries = getAndroidCountries();
+        return countries.length > 0
+            && !countries.some(code => FLASHNET_RESTRICTED_ALPHA2.has(code))
+            && !(USDT_HIDDEN_IN_EEA_UK && countries.some(code => EEA_UK_ALPHA2.has(code)));
+    }
+    const storefront = getStorefrontCountry();
+    const region = getDeviceCountry();
+    if (storefront === null && region === null) return false;
+    if ((storefront !== null && FLASHNET_RESTRICTED_ALPHA3.has(storefront))
+        || (region !== null && FLASHNET_RESTRICTED_ALPHA2.has(region))) {
+        return false;
+    }
+    return !(USDT_HIDDEN_IN_EEA_UK && inEeaOrUk(storefront, region));
 }

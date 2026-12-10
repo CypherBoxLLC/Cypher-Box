@@ -3,7 +3,8 @@ import { Image, TouchableOpacity, useWindowDimensions, View } from "react-native
 import LinearGradient from "react-native-linear-gradient";
 
 import { Text } from "@Cypher/component-library";
-import { FEATURE_USDT_ENABLED } from "@Cypher/services/tron/config";
+import { isUsdtAvailable } from "@Cypher/services/tron/config";
+import useRegionGate from "@Cypher/custom-hooks/useRegionGate";
 import { colors, shadow } from "@Cypher/style-guide";
 import loc from "../../../../loc";
 import styles from "../styles";
@@ -15,6 +16,7 @@ export default function UnlockHotVaultCard({ onPress, label = loc.cypherbox.home
     // Sized from the live window width: the screenWidth read at start-up is the landscape width if the app started
     // with the phone sideways, which pushed the card off the screen.
     const { width } = useWindowDimensions();
+    useRegionGate();
     return (
         <TouchableOpacity activeOpacity={0.85} onPress={onPress} style={[styles.createView, { borderRadius: 25, width: width - 40, height: 135 }]}>
             <LinearGradient
@@ -61,7 +63,7 @@ export default function UnlockHotVaultCard({ onPress, label = loc.cypherbox.home
                     <Text h2 style={[styles.createVaultText, shadow.text25]}>
                         {label}
                     </Text>
-                    {FEATURE_USDT_ENABLED && (
+                    {isUsdtAvailable() && (
                         <Text bold style={styles.newUsdtText}>
                             + New: Bitcoin - USDT swaps!
                         </Text>

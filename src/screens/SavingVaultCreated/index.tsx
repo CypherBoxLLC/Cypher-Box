@@ -7,16 +7,19 @@ import { colors } from "@Cypher/style-guide";
 import { PrivateKeyGenerater, SavingVault } from "@Cypher/components";
 import useAuthStore from "@Cypher/stores/authStore";
 import { dispatchReset } from "@Cypher/helpers/navigation";
-import { FEATURE_USDT_ENABLED, HOT_VAULT_FLOW_STEPS } from "@Cypher/services/tron/config";
+import { hotVaultFlowSteps, isUsdtAvailable } from "@Cypher/services/tron/config";
+import useRegionGate from "@Cypher/custom-hooks/useRegionGate";
 import loc from "../../../loc";
 
 export default function SavingVaultCreated() {
     const [isValidate, setIsValidate] = useState(false);
     const { vaultTab, signingMode } = useAuthStore();
+    useRegionGate();
     // A new Hot Vault continues to the USDT screen, since USDT comes with it;
     // a cold vault ends here and goes Home, and so does a seed-signer's seed,
-    // which is not a vault and holds no dollars.
-    const continuesToUsdt = !vaultTab && !signingMode && FEATURE_USDT_ENABLED;
+    // which is not a vault and holds no dollars. Where USDT is not available
+    // (see isUsdtAvailable) the vault ends here too.
+    const continuesToUsdt = !vaultTab && !signingMode && isUsdtAvailable();
 
     const nextClickHandler = () => {
         console.log('next click');
@@ -41,7 +44,7 @@ export default function SavingVaultCreated() {
     }
 
     return (
-        <ScreenLayout disableScroll showToolbar progress={2} progressSteps={vaultTab ? 3 : HOT_VAULT_FLOW_STEPS} color={vaultTab ? [colors.cold.gradient1, colors.cold.gradient2] : [colors.green, colors.green]} isBackButton={false} isClose onBackPress={nextClickHandler}>
+        <ScreenLayout disableScroll showToolbar progress={2} progressSteps={vaultTab ? 3 : hotVaultFlowSteps()} color={vaultTab ? [colors.cold.gradient1, colors.cold.gradient2] : [colors.green, colors.green]} isBackButton={false} isClose onBackPress={nextClickHandler}>
             <View style={styles.container}>
                 <Text style={[styles.title, vaultTab ? { color: colors.coldGreen } : { }]} center>{vaultTab ? loc.cypherbox.vault.saving_vault_created.cold_title : signingMode ? loc.cypherbox.vault.saving_vault_created.seed_title : loc.cypherbox.vault.saving_vault_created.hot_title}</Text>
                 {/* what this phone can and can't do with the Cold Vault, said up front rather than inside the paragraph */}
