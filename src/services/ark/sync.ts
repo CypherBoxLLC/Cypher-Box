@@ -3,7 +3,14 @@ import useAuthStore from '@Cypher/stores/authStore';
 import { decideAutoBoard } from './autoBoardDecision';
 import { forcedExitIdsFromStore } from './forcedExitGuard';
 
-import { ensureArkOnchainHandle, getArkWalletHandle, rotateArkOnchainEsplora, setLastOnchainBalanceSats } from './walletHandle';
+import {
+    ensureArkOnchainHandle,
+    getArkWalletHandle,
+    rotateArkOnchainEsplora,
+    setLastOnchainBalanceSats,
+    setLastOnchainDeposits,
+} from './walletHandle';
+import { depositsFromUtxos } from './reserveRelease';
 
 // Flat board-fee headroom (sats) subtracted from the boardable surplus when an
 // exit-fee reserve is armed, so boardAmount's own fee can't erode the reserve
@@ -92,6 +99,17 @@ export async function syncArkWallet(): Promise<boolean> {
             // Cache this reliable post-sync read so fetchArkBalance can surface
             // the on-chain (boarding) bucket without its own racy balance() call.
             setLastOnchainBalanceSats(Number(onchainBal.confirmedSats), Number(onchainBal.pendingSats));
+            // The deposits behind that balance, so a reserve release can size its
+            // fee from how many it spends. Its own try: a binding without utxos()
+            // or a failed read must not stop the auto-board below. Null makes the
+            // release fall back to its own read.
+            try {
+                const utxos = (onchain as { utxos?: () => Promise<unknown> }).utxos;
+                setLastOnchainDeposits(typeof utxos === 'function' ? depositsFromUtxos(await utxos.call(onchain)) : null);
+            } catch (err) {
+                setLastOnchainDeposits(null);
+                console.warn('[Ark sync] onchain.utxos failed (non-fatal):', (err as Error)?.message ?? String(err));
+            }
             const arkBal = await handle.balance();
 
             // Auto-board guard: only initiate if BDK sees confirmed funds
