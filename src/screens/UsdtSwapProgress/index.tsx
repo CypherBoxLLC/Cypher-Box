@@ -6,12 +6,13 @@ import SimpleToast from "react-native-simple-toast";
 
 import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton, UsdtSuccess } from "@Cypher/components";
-import { Bitcoin, Electricity } from "@Cypher/assets/images";
+import { Bitcoin, Check, Electricity } from "@Cypher/assets/images";
 import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
 import { getChainSwapProvider } from "@Cypher/services/chainSwap";
 import {
     ONCHAIN_CONFIRM_NOTE,
     describeUsdtSwap,
+    saleUsdt,
     settleSats,
     shortDestination,
     type SwapStep,
@@ -19,6 +20,7 @@ import {
 import useUsdtSwapStore, { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
+import loc from "../../../loc";
 import styles from "./styles";
 
 /**
@@ -81,7 +83,20 @@ export default function UsdtSwapProgress() {
     const onTryAgain = () => {
         if (!record) return;
         const { usdtAmount, destination } = record.request;
+        const sale = record.sale;
         if (!usdtSwapRunner.dismiss()) return;
+        if (sale) {
+            // Back to the Bark Vault's quote screen with the same amounts; it
+            // books a fresh quote, since the old one is gone with the swap.
+            resetAndNavigate('HomeScreen', 'UsdtSwapConfirm', {
+                direction: 'btc_to_usdt',
+                sendAmount: sale.amountBtc,
+                receiveAmount: usdtAmount,
+                rate: null,
+                saleSource: sale.source,
+            });
+            return;
+        }
         resetAndNavigate('HomeScreen', 'UsdtSwapConfirm', { amount: usdtAmount, destination });
     };
 
@@ -127,6 +142,7 @@ export default function UsdtSwapProgress() {
     }
 
     const view = describeUsdtSwap(record);
+    const sale = record.sale;
     const ended = record.phase === 'finished' || record.phase === 'not_sent';
     const canRetry = record.phase === 'not_sent' && RETRY_NOW.has(record.sendError?.remedy ?? '');
     const canCheckAgain = record.phase === 'unconfirmed' || (record.phase === 'following' && !!record.followError);
@@ -146,6 +162,29 @@ export default function UsdtSwapProgress() {
     // Lightning the bitcoin has arrived. On chain it has been broadcast and
     // still needs confirmations, so the same view carries that as a note
     // rather than implying it is done.
+    if (view.tone === 'success' && sale) {
+        // A sale ends with USDT on Tron, which is settled when Flashnet says so.
+        return (
+            <ScreenLayout disableScroll showToolbar isBackButton title="USDT swap">
+                <UsdtSuccess
+                    title={view.title}
+                    amount={`${saleUsdt(record)} USDT`}
+                    glyph={Check}
+                    accent={colors.usdt.light}
+                    detail={
+                        <>
+                            <Text style={styles.referenceLabel}>{loc.cypherbox.usdt_sale.received_at}</Text>
+                            <Text style={styles.referenceValue}>
+                                {shortDestination(record.order.settleAddress)}
+                            </Text>
+                        </>
+                    }
+                    networkLabel={loc.cypherbox.usdt_sale.success_network}
+                    onHome={onDone}
+                />
+            </ScreenLayout>
+        );
+    }
     if (view.tone === 'success') {
         const onchain = record.order.settleAsset.network === 'bitcoin';
         return (
@@ -196,7 +235,15 @@ export default function UsdtSwapProgress() {
                         {!!depositTxId && (
                             <TouchableOpacity onPress={() => copy(depositTxId, 'Deposit id')} activeOpacity={0.8}>
                                 <Text style={styles.referenceLabel}>
-                                    {landedTxId ? 'Deposit on Tron' : 'Deposit on Tron, not confirmed yet'}
+                                    {sale
+                                        ? sale.rail === 'lightning'
+                                            ? loc.cypherbox.usdt_sale.ref_lightning_payment
+                                            : record.order.status === 'awaiting_deposit'
+                                              ? loc.cypherbox.usdt_sale.ref_pending
+                                              : loc.cypherbox.usdt_sale.ref_onchain_deposit
+                                        : landedTxId
+                                          ? 'Deposit on Tron'
+                                          : 'Deposit on Tron, not confirmed yet'}
                                 </Text>
                                 <Text style={styles.referenceValue}>{depositTxId}</Text>
                             </TouchableOpacity>

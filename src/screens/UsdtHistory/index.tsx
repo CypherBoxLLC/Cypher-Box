@@ -4,6 +4,7 @@ import { ActivityIndicator, FlatList, RefreshControl, TouchableOpacity, View } f
 import SimpleToast from "react-native-simple-toast";
 
 import { ScreenLayout, Text } from "@Cypher/component-library";
+import { dispatchNavigate } from "@Cypher/helpers";
 import { getTronUsdtTransfers, type TronUsdtTransfer } from "@Cypher/api/tronAPIs";
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
 import { USDT_ASSET_LABEL } from "@Cypher/services/tron/constants";
@@ -17,6 +18,7 @@ import {
 import { satsFromBitcoin } from "@Cypher/services/tron/swapConvert";
 import useAuthStore from "@Cypher/stores/authStore";
 import useUsdtHistoryStore from "@Cypher/stores/usdtHistoryStore";
+import useUsdtSwapStore from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
@@ -30,6 +32,13 @@ function amountOf(entry: UsdtHistoryEntry): { text: string; style: any } {
         case 'sent':
             return { text: `-${formatUsdtExact(entry.amount)} USDT`, style: styles.amountOut };
         case 'swap':
+            if (entry.sale) {
+                // A sale brings USDT in. Until it lands the figure is the quote's.
+                if (entry.status === 'pending') return { text: `~${formatUsdtExact(entry.amount)} USDT`, style: styles.amountPending };
+                return entry.status === 'settled'
+                    ? { text: `+${formatUsdtExact(entry.amount)} USDT`, style: styles.amountIn }
+                    : { text: `${satsFromBitcoin(entry.sale.btcAmount)} sats`, style: styles.amountOut };
+            }
             return {
                 text:
                     entry.settleAmount !== null
@@ -49,10 +58,18 @@ function detailOf(entry: UsdtHistoryEntry): string {
             return `To ${shortId(entry.counterparty)}`;
         case 'swap':
             switch (entry.status) {
+                case 'pending':
+                    return entry.sale
+                        ? `Your Bark Vault paid ${satsFromBitcoin(entry.sale.btcAmount)} sats. Waiting for Flashnet to deliver the USDT. Tap to follow it.`
+                        : 'Waiting for Flashnet. Tap to follow it.';
                 case 'settled':
-                    return `${formatUsdtExact(entry.amount)} USDT to ${shortId(entry.settleAddress)}`;
+                    return entry.sale
+                        ? `${formatUsdtExact(entry.amount)} USDT for ${entry.sale.btcAmount} BTC from your Bark Vault`
+                        : `${formatUsdtExact(entry.amount)} USDT to ${shortId(entry.settleAddress)}`;
                 case 'refunded':
-                    return 'Returned to your wallet, less fees already paid';
+                    return entry.sale
+                        ? 'Bitcoin returned to your Bark Vault, less fees already paid'
+                        : 'Returned to your wallet, less fees already paid';
                 case 'expired':
                     return 'Did not complete in time';
                 default:
@@ -64,6 +81,7 @@ function detailOf(entry: UsdtHistoryEntry): string {
 function titleOf(entry: UsdtHistoryEntry): string {
     if (entry.kind === 'received') return 'Received';
     if (entry.kind === 'sent') return 'Sent';
+    if (entry.settleNetwork === 'tron') return 'Swapped from bitcoin';
     return entry.settleNetwork === 'bitcoin' ? 'Swapped to bitcoin' : 'Swapped to Lightning';
 }
 
@@ -83,6 +101,9 @@ export default function UsdtHistory() {
     const { walletID } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
     const swaps = useUsdtHistoryStore((s) => s.swaps);
+    // The one swap under way, listed as pending so a sale whose bitcoin has
+    // left the Bark Vault is never missing from here while Flashnet works.
+    const underway = useUsdtSwapStore((s) => s.record);
 
     // Memoised: the derivation runs BIP39's PBKDF2 over 2048 rounds.
     const account = useMemo(() => resolveHotVaultTronAccount(wallets, walletID), [wallets, walletID]);
@@ -115,8 +136,8 @@ export default function UsdtHistory() {
     }, [load]);
 
     const entries = useMemo(
-        () => (address ? buildUsdtHistory(address, transfers ?? [], swaps) : []),
-        [address, transfers, swaps],
+        () => (address ? buildUsdtHistory(address, transfers ?? [], swaps, underway) : []),
+        [address, transfers, swaps, underway],
     );
 
     const copy = (value: string, what: string) => {
@@ -128,13 +149,19 @@ export default function UsdtHistory() {
         const amount = amountOf(item);
         const day = dayLabel(item.atMs);
         const newDay = index === 0 || dayLabel(entries[index - 1].atMs) !== day;
+        const pending = item.kind === 'swap' && item.status === 'pending';
+        const onPress = pending
+            ? () => dispatchNavigate('UsdtSwapProgress')
+            : item.txID
+              ? () => copy(item.txID!, 'Transaction id')
+              : undefined;
         return (
             <View>
                 {newDay && <Text style={styles.day}>{day}</Text>}
                 <TouchableOpacity
                     style={styles.row}
-                    activeOpacity={item.txID ? 0.7 : 1}
-                    onPress={() => (item.txID ? copy(item.txID, 'Transaction id') : undefined)}
+                    activeOpacity={onPress ? 0.7 : 1}
+                    onPress={onPress}
                     accessibilityRole="button"
                 >
                     <View style={styles.rowLeft}>
@@ -147,7 +174,8 @@ export default function UsdtHistory() {
         );
     };
 
-    const loading = transfers === null && !failed;
+    // A pending swap is shown at once, ahead of the chain read.
+    const loading = transfers === null && !failed && entries.length === 0;
 
     return (
         <ScreenLayout disableScroll showToolbar isBackButton title={`${USDT_ASSET_LABEL} history`}>

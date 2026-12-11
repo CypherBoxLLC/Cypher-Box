@@ -73,6 +73,10 @@ export default StyleSheet.create({
     amountSwap: {
         color: colors.usdt.light,
     },
+    /** The quote's figure for a swap still under way: not money yet. */
+    amountPending: {
+        color: colors.gray.light,
+    },
     /** Shown above the list when the last read failed, with whatever was read still below it. */
     problem: {
         marginTop: 14,

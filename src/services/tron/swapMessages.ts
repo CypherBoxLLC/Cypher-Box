@@ -18,8 +18,9 @@ import {
     VenueConfigError,
     VenueUnavailableError,
 } from '../chainSwap/types';
+import loc from '../../../loc';
 import type { PreparedUsdtConversion } from './conversion';
-import { formatUsdtExact } from './format';
+import { formatUsdtAmount, formatUsdtExact } from './format';
 import { TronSendError } from './send';
 import { formatSats } from './swapDestination';
 import type { UsdtSwapRecord } from './swapRun';
@@ -276,8 +277,167 @@ function following(record: UsdtSwapRecord, usdt: string, onchain: boolean): Usdt
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Selling bitcoin from the Bark Vault                                 */
+/* ------------------------------------------------------------------ */
+
+/** Whether the record sells bitcoin for USDT rather than depositing USDT. */
+export const isSaleRecord = (record: UsdtSwapRecord): boolean => !!record.sale;
+
+/** The USDT a sale delivers: Flashnet's figure once it has one, the quote's until then. */
+export function saleUsdt(record: UsdtSwapRecord): string {
+    return formatUsdtAmount(record.order.settleAmount ?? record.quote.settleAmount);
+}
+
+const fmt = (text: string, values: Record<string, string | number>): string => String(loc.formatString(text, values));
+
+function saleSteps(done: number): SwapStep[] {
+    const t = loc.cypherbox.usdt_sale;
+    return [t.step_sent, t.step_received, t.step_swapped, t.step_delivered].map((label, i) => ({
+        label,
+        state: i < done ? 'done' : i === done ? 'active' : 'pending',
+    }));
+}
+
+function saleFinished(record: UsdtSwapRecord): UsdtSwapView {
+    const t = loc.cypherbox.usdt_sale;
+    const done = (title: string, detail: string): UsdtSwapView => ({
+        title,
+        detail,
+        tone: 'problem',
+        steps: null,
+        showSupport: true,
+        busy: false,
+    });
+    switch (record.order.status) {
+        case 'settled':
+            return {
+                title: t.complete_title,
+                detail: fmt(t.complete_detail, { usdt: saleUsdt(record), to: shortDestination(record.order.settleAddress) }),
+                tone: 'success',
+                steps: saleSteps(4),
+                showSupport: false,
+                busy: false,
+            };
+        case 'refunded':
+            return done(t.refunded_title, t.refunded_detail);
+        case 'expired':
+            return done(t.expired_title, t.expired_detail);
+        case 'failed':
+        default:
+            return done(t.failed_title, t.failed_detail);
+    }
+}
+
+/**
+ * A sale on its way. Differs from a deposit's `following` in one rule: an
+ * on-chain deposit waits on bitcoin confirmations, which routinely take longer
+ * than the stall thresholds tuned for Tron, so while Flashnet is still waiting
+ * for the transaction a stall is told as slow, not as a problem.
+ */
+function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
+    const t = loc.cypherbox.usdt_sale;
+    const sats = formatSats(record.sale?.depositSats ?? 0);
+    const onchain = record.sale?.rail !== 'lightning';
+    const status = record.order.status;
+    const waitingOnChain = onchain && (status === 'awaiting_deposit' || status === 'confirming');
+    const stalled = record.stall === 'stalled' && !waitingOnChain;
+    const notice = record.followError
+        ? record.followError
+        : stalled
+          ? t.stalled_notice
+          : record.stall === 'slow' || record.stall === 'stalled'
+            ? waitingOnChain
+                ? t.onchain_slow_notice
+                : t.slow_notice
+            : undefined;
+    const working = (title: string, detail: string, done: number): UsdtSwapView => ({
+        title,
+        detail,
+        ...(notice ? { notice } : {}),
+        tone: stalled ? 'problem' : 'working',
+        steps: saleSteps(done),
+        showSupport: stalled,
+        busy: true,
+    });
+    switch (status) {
+        case 'awaiting_deposit':
+            return working(t.awaiting_title, fmt(onchain ? t.awaiting_onchain_detail : t.awaiting_lightning_detail, { sats }), 1);
+        case 'confirming':
+            return working(t.confirming_title, t.confirming_detail, 1);
+        case 'processing':
+            return working(t.processing_title, t.processing_detail, 2);
+        case 'held':
+            return {
+                title: t.held_title,
+                detail: t.held_detail,
+                ...(record.followError ? { notice: record.followError } : {}),
+                tone: 'problem',
+                steps: saleSteps(2),
+                showSupport: true,
+                busy: true,
+            };
+        case 'settling':
+            return working(t.settling_title, t.settling_detail, 3);
+        case 'refunding':
+            return {
+                title: t.refunding_title,
+                detail: t.refunding_detail,
+                ...(notice ? { notice } : {}),
+                tone: 'problem',
+                steps: null,
+                showSupport: stalled,
+                busy: true,
+            };
+        default:
+            return saleFinished(record);
+    }
+}
+
+function describeSale(record: UsdtSwapRecord): UsdtSwapView {
+    const t = loc.cypherbox.usdt_sale;
+    const sats = formatSats(record.sale?.depositSats ?? 0);
+    const problem = (title: string, detail: string, showSupport = true): UsdtSwapView => ({
+        title,
+        detail,
+        tone: 'problem',
+        steps: null,
+        showSupport,
+        busy: false,
+    });
+    switch (record.phase) {
+        case 'sending':
+            return {
+                title: t.sending_title,
+                detail: fmt(t.sending_detail, { sats }),
+                tone: 'working',
+                steps: saleSteps(0),
+                showSupport: false,
+                busy: true,
+            };
+        case 'checking':
+            return {
+                title: t.checking_title,
+                detail: t.checking_detail,
+                tone: 'working',
+                steps: saleSteps(0),
+                showSupport: false,
+                busy: true,
+            };
+        case 'unconfirmed':
+            return problem(t.unconfirmed_title, record.sendError?.message ?? t.unconfirmed_detail);
+        case 'not_sent':
+            return problem(t.not_sent_title, record.sendError?.message ?? t.not_sent_detail, false);
+        case 'following':
+            return saleFollowing(record);
+        case 'finished':
+            return saleFinished(record);
+    }
+}
+
 /** Where a swap is, for the progress screen. */
 export function describeUsdtSwap(record: UsdtSwapRecord): UsdtSwapView {
+    if (record.sale) return describeSale(record);
     const usdt = formatUsdtExact(record.quote.depositAmount);
     const onchain = record.order.settleAsset.network === 'bitcoin';
     const problem = (title: string, detail: string, showSupport = true): UsdtSwapView => ({
