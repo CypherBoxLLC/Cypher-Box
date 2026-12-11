@@ -32,7 +32,10 @@ import {
 } from '../../src/services/tron/sellConversion';
 import {
     arkDestinationForSale,
-    arkLightningRefundTarget,
+    isLightningRefundTarget,
+    knownLightningRefundTarget,
+    lightningRefundPrefill,
+    normalizeLightningRefundTarget,
     assertSaleAmount,
     checkSaleAmount,
     chooseArkDepositRail,
@@ -115,8 +118,60 @@ describe('chooseArkDepositRail', () => {
     it('falls back to on chain when the route is not offered', () => {
         expect(chooseArkDepositRail({ lightningOffered: false, lightningRefundTarget: 'user@example.com' })).toBe('onchain');
     });
-    it('has no refund target to offer today, so the Bark Vault deposits on chain', () => {
-        expect(arkLightningRefundTarget()).toBeNull();
+    it('does not count a target that is not a Lightning address, so an LNURL or an invoice stays on chain', () => {
+        expect(chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: 'LNURL1DP68GURN8GHJ7MRWW4EXCTNXD9SHG6NPVCHXXMMD9AKXUATJDSKHQCTE' })).toBe('onchain');
+        expect(chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: INVOICE_20000 })).toBe('onchain');
+    });
+});
+
+describe('isLightningRefundTarget', () => {
+    it('accepts a Lightning address of 10 to 200 characters in the characters the proxy passes', () => {
+        expect(isLightningRefundTarget('name@wallet.com')).toBe(true);
+        expect(isLightningRefundTarget('  Name@Strike.me ')).toBe(true);
+        expect(isLightningRefundTarget('a.b-c_d@sub.domain.co.uk')).toBe(true);
+        expect(isLightningRefundTarget(`${'a'.repeat(189)}@wallet.com`)).toBe(true); // 200 characters: the proxy's cap
+    });
+    it('refuses what Flashnet or the proxy would refuse', () => {
+        expect(isLightningRefundTarget('')).toBe(false);
+        expect(isLightningRefundTarget(null)).toBe(false);
+        expect(isLightningRefundTarget('bob@ln.io')).toBe(false); // nine characters: under the proxy's floor
+        expect(isLightningRefundTarget(`${'a'.repeat(190)}@wallet.com`)).toBe(false); // 201: over its cap
+        expect(isLightningRefundTarget('name+tag@wallet.com')).toBe(false); // a plus is outside the proxy's set
+        expect(isLightningRefundTarget('name@wallet')).toBe(false); // no dot in the domain
+        expect(isLightningRefundTarget('name@@wallet.com')).toBe(false);
+        expect(isLightningRefundTarget('LNURL1DP68GURN8GHJ7MRWW4EXCTNXD9SHG6NPVCHXXMMD9AKXUATJDSKHQCTE')).toBe(false);
+        expect(isLightningRefundTarget(INVOICE_20000)).toBe(false);
+        expect(isLightningRefundTarget('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq')).toBe(false);
+    });
+    it('normalises to trimmed lower case, and blank to null', () => {
+        expect(normalizeLightningRefundTarget('  Name@Strike.ME ')).toBe('name@strike.me');
+        expect(normalizeLightningRefundTarget('   ')).toBeNull();
+        expect(normalizeLightningRefundTarget(undefined)).toBeNull();
+    });
+});
+
+describe('lightningRefundPrefill', () => {
+    it('offers the Strike handle first, then the CoinOS username', () => {
+        expect(lightningRefundPrefill({ strikeUsername: 'Alice', coinosUsername: 'alice2' })).toBe('alice@strike.me');
+        expect(lightningRefundPrefill({ strikeUsername: null, coinosUsername: 'alice2' })).toBe('alice2@coinos.io');
+        expect(lightningRefundPrefill({ strikeUsername: '', coinosUsername: ' ' })).toBeNull();
+        expect(lightningRefundPrefill({})).toBeNull();
+    });
+    it('skips a handle that would not pass as a refund target', () => {
+        expect(lightningRefundPrefill({ strikeUsername: 'a b', coinosUsername: 'ok_user' })).toBe('ok_user@coinos.io');
+        expect(lightningRefundPrefill({ strikeUsername: 'x+y' })).toBeNull();
+    });
+});
+
+describe('knownLightningRefundTarget', () => {
+    it('prefers the remembered target, then the prefill, else nothing', () => {
+        expect(knownLightningRefundTarget({ remembered: 'Me@Wallet.com', prefill: 'alice@strike.me' })).toBe('me@wallet.com');
+        expect(knownLightningRefundTarget({ remembered: null, prefill: 'alice@strike.me' })).toBe('alice@strike.me');
+        expect(knownLightningRefundTarget({})).toBeNull();
+    });
+    it('ignores a remembered value that is not a valid target any more', () => {
+        expect(knownLightningRefundTarget({ remembered: 'bad', prefill: 'alice@strike.me' })).toBe('alice@strike.me');
+        expect(knownLightningRefundTarget({ remembered: 'bad', prefill: 'worse' })).toBeNull();
     });
 });
 

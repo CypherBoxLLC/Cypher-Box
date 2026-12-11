@@ -20,10 +20,12 @@
  * day) and takes a Lightning address instead. The Bark Vault has no Lightning
  * address of its own, and a refund is where Flashnet sends the sats if the
  * Tron leg fails after it has been paid, so sending them anywhere the user
- * does not own is not an option. Until the app can name a Lightning refund
- * target of the user's, the Bark Vault deposits on chain, where the refund
- * address is the vault's own bitcoin address. The Lightning rail is wired
- * through here all the same, so supplying a target is all it takes.
+ * does not own is not an option. So the user names a Lightning address they
+ * control (see isLightningRefundTarget below for what Flashnet and the proxy
+ * accept), prefilled from a signed-in Strike or CoinOS account and remembered
+ * for next time. With one, the Bark Vault pays the quote's invoice over
+ * Lightning; without one it deposits on chain, where the refund address is
+ * the vault's own bitcoin address.
  *
  * Nothing here logs.
  */
@@ -52,6 +54,40 @@ export const isBitcoinSaleSource = (wallet: string): wallet is BitcoinSaleSource
 export type ArkDepositRail = 'lightning' | 'onchain';
 
 /**
+ * What Flashnet takes as the refund target on the Lightning route, checked
+ * live against the quote route on 2026-12-11: a Lightning address (name@domain)
+ * is accepted; an LNURL is refused as "not a valid Lightning refund target";
+ * a BOLT11 invoice never reaches Flashnet, because our proxy only passes a
+ * refund address of 10 to 200 characters from [A-Za-z0-9:_@.-], and an
+ * invoice is longer. So the Bark Vault's own invoices cannot serve, and the
+ * user names a Lightning address they control instead. That is where Flashnet
+ * sends the sats back if the Tron leg fails after the vault has paid.
+ *
+ * The character set and length below are the proxy's rule, so a target that
+ * passes here is one the quote request will carry.
+ */
+export const LIGHTNING_ADDRESS_RX = /^[A-Za-z0-9._-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const REFUND_TARGET_MIN_LENGTH = 10;
+const REFUND_TARGET_MAX_LENGTH = 200;
+
+/** A typed refund target as the quote would carry it: trimmed and lower case, or null when blank. */
+export function normalizeLightningRefundTarget(value: string | null | undefined): string | null {
+    const trimmed = (value ?? '').trim().toLowerCase();
+    return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Whether this is a Lightning address Flashnet and the proxy both accept as a refund target. */
+export function isLightningRefundTarget(value: string | null | undefined): boolean {
+    const target = normalizeLightningRefundTarget(value);
+    return (
+        target !== null &&
+        target.length >= REFUND_TARGET_MIN_LENGTH &&
+        target.length <= REFUND_TARGET_MAX_LENGTH &&
+        LIGHTNING_ADDRESS_RX.test(target)
+    );
+}
+
+/**
  * Which rail the Bark Vault should use.
  *
  * Lightning only when Flashnet offers the route AND there is a Lightning
@@ -62,8 +98,7 @@ export function chooseArkDepositRail(input: {
     readonly lightningOffered: boolean;
     readonly lightningRefundTarget?: string | null;
 }): ArkDepositRail {
-    const target = input.lightningRefundTarget?.trim();
-    return input.lightningOffered && !!target ? 'lightning' : 'onchain';
+    return input.lightningOffered && isLightningRefundTarget(input.lightningRefundTarget) ? 'lightning' : 'onchain';
 }
 
 /** The asset a quote must be booked with for this source and rail. */
@@ -220,14 +255,39 @@ export async function payBitcoinSaleFromArk(
 }
 
 /**
- * A Lightning refund target of the user's for a Bark Vault sale, or null.
- *
- * None exists today: the Bark Vault issues invoices, not a Lightning address,
- * and a refund target has to outlive a single invoice. Returning one here is
- * what switches the Bark Vault to the Lightning rail (see chooseArkDepositRail).
- * Whatever is returned must be an address the user controls, since it is where
- * Flashnet sends the sats back if the Tron leg fails after payment.
+ * A refund target from an account the app is signed in to: the Strike handle
+ * first, then the CoinOS username. Both receive on their own Lightning
+ * address, so a refund lands in a wallet the user already has.
  */
-export function arkLightningRefundTarget(): string | null {
+export function lightningRefundPrefill(accounts: {
+    readonly strikeUsername?: string | null;
+    readonly coinosUsername?: string | null;
+}): string | null {
+    const strike = (accounts.strikeUsername ?? '').trim();
+    if (strike) {
+        const target = `${strike}@strike.me`;
+        if (isLightningRefundTarget(target)) return normalizeLightningRefundTarget(target);
+    }
+    const coinos = (accounts.coinosUsername ?? '').trim();
+    if (coinos) {
+        const target = `${coinos}@coinos.io`;
+        if (isLightningRefundTarget(target)) return normalizeLightningRefundTarget(target);
+    }
+    return null;
+}
+
+/**
+ * The Lightning refund target to offer before the user types anything: the
+ * one remembered from the last sale, else the signed-in account's address,
+ * else null. Null is what keeps the Bark Vault on the on-chain rail (see
+ * chooseArkDepositRail), so a sale never goes over Lightning without a
+ * refund target the user controls.
+ */
+export function knownLightningRefundTarget(input: {
+    readonly remembered?: string | null;
+    readonly prefill?: string | null;
+}): string | null {
+    if (isLightningRefundTarget(input.remembered)) return normalizeLightningRefundTarget(input.remembered);
+    if (isLightningRefundTarget(input.prefill)) return normalizeLightningRefundTarget(input.prefill);
     return null;
 }

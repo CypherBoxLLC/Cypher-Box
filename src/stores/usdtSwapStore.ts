@@ -15,6 +15,12 @@ import { zustandStorage } from "./index";
  */
 type UsdtSwapState = {
     record: UsdtSwapRecord | null;
+    /**
+     * The Lightning address the user last gave as the refund target of a Bark
+     * Vault sale, offered again next time. Null until a sale used one.
+     */
+    saleRefundTarget: string | null;
+    setSaleRefundTarget: (target: string | null) => void;
 };
 
 // Whether the stored swap has been read back, successfully or not. Tracked
@@ -30,7 +36,11 @@ const markReadBack = () => {
 
 const useUsdtSwapStore = create<UsdtSwapState>()(
     persist(
-        (): UsdtSwapState => ({ record: null }),
+        (set): UsdtSwapState => ({
+            record: null,
+            saleRefundTarget: null,
+            setSaleRefundTarget: (target) => set({ saleRefundTarget: target }),
+        }),
         {
             name: "usdt-swap-store",
             storage: createJSONStorage(() => zustandStorage),

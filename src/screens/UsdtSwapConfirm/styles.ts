@@ -21,6 +21,12 @@ interface Style {
     footer: ViewStyle;
     caution: TextStyle;
     button: ViewStyle;
+    refundSection: ViewStyle;
+    refundHint: TextStyle;
+    refundField: ViewStyle;
+    refundFieldBad: ViewStyle;
+    refundInput: TextStyle;
+    refundError: TextStyle;
 }
 
 export default StyleSheet.create<Style>({
@@ -125,6 +131,38 @@ export default StyleSheet.create<Style>({
         width: '90%',
         alignSelf: 'center',
         borderRadius: 10,
+    },
+    refundSection: {
+        marginBottom: 18,
+    },
+    refundHint: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: '#aaa',
+        marginTop: 4,
+    },
+    refundField: {
+        marginTop: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: '#555',
+        paddingHorizontal: 12,
+        height: 48,
+        justifyContent: 'center',
+    },
+    refundFieldBad: {
+        borderColor: '#e5484d',
+    },
+    refundInput: {
+        color: colors.white,
+        fontSize: 15,
+        paddingVertical: 0,
+    },
+    refundError: {
+        fontSize: 13,
+        lineHeight: 18,
+        color: '#e5484d',
+        marginTop: 6,
     },
 });
 

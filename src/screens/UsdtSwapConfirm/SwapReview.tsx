@@ -11,7 +11,8 @@ import { RECOMMENDED_SWAP_USDT, USDT_ASSET_LABEL } from "@Cypher/services/tron/c
 import { prepareBitcoinSale } from "@Cypher/services/tron/sellConversion";
 import {
     type SaleSourceBalance,
-    arkLightningRefundTarget,
+    knownLightningRefundTarget,
+    lightningRefundPrefill,
     chooseArkDepositRail,
     eligibleSaleSources,
     isBitcoinSaleSource,
@@ -28,6 +29,7 @@ import {
     sendAssetOf,
 } from "@Cypher/services/tron/swapConvert";
 import useAuthStore from "@Cypher/stores/authStore";
+import useUsdtSwapStore from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
@@ -86,7 +88,7 @@ function Amount({ label, value, unit, sub }: { label: string; value: string; uni
  * rather than pretending to start a swap.
  */
 export default function SwapReview({ direction, sendAmount, receiveAmount, rate }: Props) {
-    const { walletID, coldStorageWalletID, isArkAuth, arkBalance, arkBalanceDetail } = useAuthStore();
+    const { walletID, coldStorageWalletID, isArkAuth, arkBalance, arkBalanceDetail, strikeMe, user } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
     const offered = useAvailableSwapWallets();
     const buying = isBuyingBitcoin(direction);
@@ -181,7 +183,17 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     // How the Bark Vault would pay, told here so the user knows what the
     // quote screen will ask of the vault before they get there. Lightning
     // needs a refund target of the user's; without one it is on chain.
-    const arkRail = chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: arkLightningRefundTarget() });
+    // The Bark Vault pays over Lightning when a refund target is already
+    // known (remembered, or a signed-in account's address); the quote screen
+    // lets the user give one either way.
+    const saleRefundTarget = useUsdtSwapStore((state) => state.saleRefundTarget);
+    const arkRail = chooseArkDepositRail({
+        lightningOffered: true,
+        lightningRefundTarget: knownLightningRefundTarget({
+            remembered: saleRefundTarget,
+            prefill: lightningRefundPrefill({ strikeUsername: strikeMe?.username, coinosUsername: user?.username }),
+        }),
+    });
 
     const onContinue = async () => {
         if (!wallet || askingRef.current) return;
