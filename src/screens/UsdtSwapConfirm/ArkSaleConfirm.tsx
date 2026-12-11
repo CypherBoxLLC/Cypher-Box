@@ -8,6 +8,7 @@ import { GradientButton } from "@Cypher/components";
 import { getFlashnetPair } from "@Cypher/api/flashnetAPIs";
 import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
 import { getArkOnchainAddress } from "@Cypher/services/ark";
+import { ARK_SERVER_URL, ESPLORA_URLS_BARK } from "@Cypher/services/ark/config";
 import type { ArkSendFeeView } from "@Cypher/services/ark/send";
 import { AmountOutOfRangeError } from "@Cypher/services/chainSwap";
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
@@ -22,6 +23,7 @@ import {
 import {
     assertSaleAmount,
     chooseArkDepositRail,
+    classifyArkFeeFailure,
     depositAssetForSale,
     estimateArkSaleFee,
     isLightningRefundTarget,
@@ -84,6 +86,23 @@ async function lightningOffered(amountBtc: string): Promise<boolean> {
         return true;
     } catch {
         return false;
+    }
+}
+
+/** The Bark Vault's fee refusal as a sentence: the recognised cause, else the plain text. */
+function describeFeeFailure(failure: ReturnType<typeof classifyArkFeeFailure>): QuoteRefusal {
+    const t = loc.cypherbox.usdt_sale;
+    switch (failure.kind) {
+        case 'not_enough':
+            return { message: t.fee_not_enough, action: 'change_amount' };
+        case 'exit_in_progress':
+            return { message: t.fee_exit_in_progress, action: 'none' };
+        case 'unsupported_destination':
+            return { message: t.fee_unsupported_destination, action: 'retry' };
+        case 'network':
+            return { message: `${t.fee_failed} ${failure.detail ?? ''}`.trim(), action: 'retry' };
+        default:
+            return { message: t.fee_failed, action: 'retry' };
     }
 }
 
@@ -199,9 +218,18 @@ export default function ArkSaleConfirm({ sendAmount, receiveAmount }: Props) {
             let fee: ArkSendFeeView;
             try {
                 fee = await estimateArkSaleFee(prepared);
-            } catch {
+            } catch (error) {
+                // The plain message stays, but the cause goes to the log and,
+                // where the vault's refusal is recognisable, into the message.
+                const failure = classifyArkFeeFailure(error, { chainUrls: ESPLORA_URLS_BARK, arkUrl: ARK_SERVER_URL });
+                console.warn(
+                    '[USDT sale] Bark Vault fee estimate failed:',
+                    failure.kind,
+                    error instanceof Error ? error.name : typeof error,
+                    failure.raw,
+                );
                 if (run !== quoteRun.current) return;
-                setQuote({ kind: 'refused', refusal: { message: t.fee_failed, action: 'retry' } });
+                setQuote({ kind: 'refused', refusal: describeFeeFailure(failure) });
                 return;
             }
             if (run !== quoteRun.current) return;

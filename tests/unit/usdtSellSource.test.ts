@@ -39,6 +39,7 @@ import {
     assertSaleAmount,
     checkSaleAmount,
     chooseArkDepositRail,
+    classifyArkFeeFailure,
     depositAssetForSale,
     eligibleSaleSources,
     estimateArkSaleFee,
@@ -370,3 +371,32 @@ describe('saleTooSmallFloor', () => {
         expect(saleTooSmallFloor(undefined)).toBeNull();
     });
 });
+
+describe('classifyArkFeeFailure', () => {
+    const endpoints = { chainUrls: ['https://blockstream.info/api'], arkUrl: 'https://ark.second.tech' };
+
+    it('recognises the vault not having enough after the fee', () => {
+        const failure = classifyArkFeeFailure(new Error('Insufficient funds: need 100412 sat, have 100000 sat'), endpoints);
+        expect(failure.kind).toBe('not_enough');
+        expect(failure.raw).toContain('Insufficient funds');
+    });
+    it('recognises the exit guard, an SDK refusal of the address, and an unreachable Ark server', () => {
+        expect(classifyArkFeeFailure(new Error('Emergency exit in progress'), endpoints).kind).toBe('exit_in_progress');
+        expect(classifyArkFeeFailure({ tag: 'PaymentMethodParsingError', message: 'Unsupported' }, endpoints).kind).toBe(
+            'unsupported_destination',
+        );
+        const server = classifyArkFeeFailure(
+            new Error('transport error: failed to connect to https://ark.second.tech: dns error'),
+            endpoints,
+        );
+        expect(server.kind).toBe('network');
+        expect(server.detail).toBeTruthy();
+    });
+    it('leaves the rest unknown but keeps the text for the log', () => {
+        const failure = classifyArkFeeFailure(new Error('something odd'), endpoints);
+        expect(failure.kind).toBe('unknown');
+        expect(failure.raw).toBe('something odd');
+        expect(classifyArkFeeFailure(undefined, endpoints)).toEqual({ kind: 'unknown', detail: null, raw: '' });
+    });
+});
+

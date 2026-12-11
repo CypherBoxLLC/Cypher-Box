@@ -32,6 +32,7 @@
 
 import type { ChainAsset, ChainSwapPair } from '../chainSwap';
 import { AmountOutOfRangeError } from '../chainSwap';
+import { arkErrorText, arkNetworkFaultMessage, classifyArkNetworkFault } from '../ark/networkFault';
 import type { ArkDestination, ArkSendFeeView, ArkSendResult } from '../ark/send';
 import { LIGHTNING_BTC_DEPOSIT, ONCHAIN_BTC_DEPOSIT, type PreparedBitcoinSale } from './sellConversion';
 
@@ -291,3 +292,48 @@ export function knownLightningRefundTarget(input: {
     if (isLightningRefundTarget(input.prefill)) return normalizeLightningRefundTarget(input.prefill);
     return null;
 }
+
+/**
+ * Why the Bark Vault could not price a sale, as far as its error says.
+ *
+ * The SDK's refusals are recognised by wording, the same way looksLikeConnectionLoss
+ * does, because a BarkError carries its detail in `message` alone:
+ *
+ *   - 'not_enough': the vault cannot cover the amount plus its fee (an
+ *     insufficient-funds or dust refusal).
+ *   - 'exit_in_progress': the app's own guard, which refuses any send while
+ *     an exit to the bitcoin network runs.
+ *   - 'unsupported_destination': the SDK or the app refused the address
+ *     Flashnet gave as the deposit.
+ *   - 'network': the Ark server or the chain source could not be reached;
+ *     `detail` holds the app's usual sentence for that fault.
+ *   - 'unknown': anything else; the raw text is still returned for the log.
+ *
+ * Pure: endpoints are a parameter so this stays free of the native binding.
+ */
+export type ArkFeeFailure = {
+    readonly kind: 'not_enough' | 'exit_in_progress' | 'unsupported_destination' | 'network' | 'unknown';
+    /** The app's sentence for a network fault, else null. */
+    readonly detail: string | null;
+    /** The error's own text, for the log. */
+    readonly raw: string;
+};
+
+const NOT_ENOUGH_RX = /insufficient|not enough|below dust|dust limit/i;
+const EXIT_IN_PROGRESS_RX = /exit in progress|exit is in progress|emergency exit/i;
+const UNSUPPORTED_DESTINATION_RX =
+    /unsupported|invalid address|invalid ark address|network ?mismatch|could not parse|unparse|malformed|payment ?method ?parsing|cannot estimate|unknown destination/i;
+
+export function classifyArkFeeFailure(
+    error: unknown,
+    endpoints: { chainUrls?: readonly string[]; arkUrl?: string | null } = {},
+): ArkFeeFailure {
+    const raw = arkErrorText(error);
+    if (EXIT_IN_PROGRESS_RX.test(raw)) return { kind: 'exit_in_progress', detail: null, raw };
+    if (NOT_ENOUGH_RX.test(raw)) return { kind: 'not_enough', detail: null, raw };
+    if (UNSUPPORTED_DESTINATION_RX.test(raw)) return { kind: 'unsupported_destination', detail: null, raw };
+    const fault = arkNetworkFaultMessage(classifyArkNetworkFault(error, endpoints));
+    if (fault) return { kind: 'network', detail: fault, raw };
+    return { kind: 'unknown', detail: null, raw };
+}
+
