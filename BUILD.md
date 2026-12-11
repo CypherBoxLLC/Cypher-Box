@@ -253,8 +253,14 @@ Closed:
 - Pin Xcode's Node to `node@22` in `ios/.xcode.env.local` (gitignored):
   `echo 'export NODE_BINARY=/opt/homebrew/opt/node@22/bin/node' > ios/.xcode.env.local`
   (RN 0.77's hermes script crashes on Node 25/26).
-- `cd ios && pod install`, then archive in Xcode. Apple re-signs on upload, so
-  we publish the source commit SHA only.
+- `npm ci`, then `cd ios && pod install`, then archive in Xcode. Apple re-signs
+  on upload, so we publish the source commit SHA only.
+- `pod install` and `scripts/ios-archive.sh` refuse to run while `node_modules`
+  is not what `package-lock.json` says (`scripts/check-node-modules.js`): the
+  pods and the JS bundle both come from `node_modules`, and a checkout whose
+  lockfile changed after its last `npm ci` builds an app whose JavaScript expects
+  newer native modules than it carries (on 2026-12-11 such a build could reach
+  no Electrum server).
 
 ---
 

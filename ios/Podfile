@@ -7,6 +7,11 @@ def node_require(script)
     )", __dir__]).strip
 end
 
+# node_modules has to be what package-lock.json says before the pods are resolved from it: a stale one gives the build
+# older native modules than its JavaScript expects, and nothing else says so (scripts/check-node-modules.js tells of the
+# build that reached no Electrum server that way). Refused here; `npm ci` is the way on.
+Pod::Executable.execute_command('node', [File.expand_path('../scripts/check-node-modules.js', __dir__), File.expand_path('..', __dir__)], true)
+
 node_require('react-native/scripts/react_native_pods.rb')
 node_require('react-native-permissions/scripts/setup.rb')
 

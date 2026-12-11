@@ -47,6 +47,9 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 COMMIT="$(git rev-parse HEAD)"
 
+# node_modules as package-lock.json says, or the archive carries other modules than the commit it names
+node "$ROOT/scripts/check-node-modules.js" "$ROOT"
+
 setting() {
     xcodebuild -project ios/BlueWallet.xcodeproj -target BlueWallet -configuration Release -showBuildSettings 2>/dev/null \
         | awk -v name="$1" '$1 == name && $2 == "=" { print $3; exit }'
