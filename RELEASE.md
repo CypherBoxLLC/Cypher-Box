@@ -38,7 +38,8 @@ Since the two share a version, a release takes two build numbers: bump
 `CURRENT_PROJECT_VERSION` by two each release.
 
 From a clean checkout of the release commit (the script refuses to run with
-uncommitted changes to tracked files), with `pod install` done:
+uncommitted changes to tracked files), with `npm ci` and `pod install` done (the
+script also refuses a `node_modules` that is not what `package-lock.json` says):
 
 1. `scripts/ios-archive.sh without-strike`
 2. `scripts/ios-archive.sh with-strike`
