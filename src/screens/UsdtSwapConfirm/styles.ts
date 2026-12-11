@@ -282,6 +282,11 @@ export const review = StyleSheet.create({
     problem: {
         color: colors.redLight,
     },
+    /** How the chosen Bark Vault pays, under the picker. */
+    railNote: {
+        marginTop: 4,
+        marginLeft: 2,
+    },
     /**
      * Advice, not a warning, so it is bordered in the asset's own colour
      * rather than red. The swap it appears on is allowed and will go through;

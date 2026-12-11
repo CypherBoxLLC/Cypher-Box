@@ -59,6 +59,24 @@ function logIfFinished(previous: UsdtSwapRecord | null, next: UsdtSwapRecord | n
         order.status === 'settled' || order.status === 'refunded' || order.status === 'expired'
             ? order.status
             : 'failed';
+    if (next.sale) {
+        // A sale: bitcoin left the Bark Vault and USDT arrived on Tron.
+        recordFinishedSwap({
+            id: order.id,
+            atMs: next.updatedAtMs,
+            usdtAmount: status === 'settled' ? order.settleAmount ?? quote.settleAmount : quote.settleAmount,
+            settleAmount: status === 'settled' ? order.settleAmount ?? quote.settleAmount : null,
+            settleNetwork: 'tron',
+            settleAddress: order.settleAddress,
+            status,
+            sale: {
+                source: next.sale.source,
+                btcAmount: next.sale.amountBtc,
+                ...(order.settleTxId ? { settleTxId: order.settleTxId } : {}),
+            },
+        });
+        return;
+    }
     recordFinishedSwap({
         id: order.id,
         atMs: next.updatedAtMs,

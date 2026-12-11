@@ -1,0 +1,297 @@
+/**
+ * Selling bitcoin for USDT from the Bark Vault: which rail, which wallets
+ * qualify, what the route allows, and how the vault pays.
+ *
+ * What this protects:
+ *   - The Bark Vault uses Lightning only when Flashnet offers the route AND
+ *     there is a Lightning refund target of the user's. Flashnet refuses a
+ *     bitcoin address as the refund target on that route (read 2026-12-11),
+ *     so without one the vault deposits on chain, where its own address is
+ *     the refund address.
+ *   - The quote is booked with the asset the rail needs, and a Lightning quote
+ *     is refused unless its invoice asks for exactly the quoted sats.
+ *   - Only wallets holding MORE than the amount qualify: every source pays
+ *     its fee on top.
+ *   - The amount is judged against the route's own bounds, in bitcoin.
+ *   - The Ark send is asked for exactly the quoted sats, to exactly the quoted
+ *     destination, through the kind the rail implies, and a Lightning deposit
+ *     is not paid once its quote has expired.
+ *
+ * The Ark send module is mocked at its boundary: nothing here opens a wallet.
+ */
+
+import * as flashnetAPIs from '../../src/api/flashnetAPIs';
+import { AmountOutOfRangeError, ChainSwapError, type ChainSwapQuote } from '../../src/services/chainSwap';
+import {
+    LIGHTNING_BTC_DEPOSIT,
+    ONCHAIN_BTC_DEPOSIT,
+    type PreparedBitcoinSale,
+    invoiceSats,
+    prepareBitcoinSale,
+    satsOfBitcoin,
+} from '../../src/services/tron/sellConversion';
+import {
+    arkDestinationForSale,
+    arkLightningRefundTarget,
+    assertSaleAmount,
+    checkSaleAmount,
+    chooseArkDepositRail,
+    depositAssetForSale,
+    eligibleSaleSources,
+    estimateArkSaleFee,
+    payBitcoinSaleFromArk,
+    railOfSale,
+} from '../../src/services/tron/sellSource';
+
+jest.mock('../../src/api/flashnetAPIs', () => {
+    const actual = jest.requireActual('../../src/api/flashnetAPIs');
+    return { ...actual, requestFlashnetQuote: jest.fn() };
+});
+
+// The Ark send module stands in for the SDK boundary: the same two kinds its
+// classifier returns for the destinations a sale can be given, and no wallet.
+jest.mock('../../src/services/ark/send', () => ({
+    __esModule: true,
+    classifyArkDestination: (raw: string) => {
+        const value = raw.trim();
+        if (/^lnbc/i.test(value)) return { kind: 'ln-invoice', value };
+        if (/^(bc1|tb1)[a-z0-9]{13,89}$/i.test(value)) return { kind: 'onchain', value };
+        return { kind: 'unknown', value };
+    },
+    estimateArkSendFee: jest.fn(),
+    executeArkSend: jest.fn(),
+}));
+
+const requestQuote = flashnetAPIs.requestFlashnetQuote as jest.MockedFunction<typeof flashnetAPIs.requestFlashnetQuote>;
+
+const TRON_ADDRESS = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const ARK_ONCHAIN_REFUND = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
+const DEPOSIT_ADDRESS = 'bc1qdeposit0000000000000000000000000000000';
+/** A Flashnet deposit invoice for 20,000 sats (lnbc200u), from a probe quote. Long expired. */
+const INVOICE_20000 =
+    'lnbc200u1p43kncgpp5tf695juwetse4f5qvqnuzkwqeazqsh8k7afsxuhkqrnu72awts9ssp5sc0gkq889zcvh4049wj843zjpxh6flmd2czxffxvtcepyv5ucfnsxqyz5z5np4qvyndeaqzman7h898jxm98dzkm0mlrsx36s93smrur7h0azyyuxc5rzjq25carzepgd4vqsyn44jrk85ezrpju92xyrk9apw4cdjh6yrwt5jgqqqqrt49lmtcqqqqqqqqqqq86qq9qcqzpudz8daexgwnsv9e97vp3vycxzet9xvknxepevyknwerx8yknsv3hxqknvetzxgmrycf389nxvvg9qyyssqnzz443ujdg6acymjhccn04tduq4snnutx5culjq32kepq8ct3v5jryqtdtjfu0uxmvh2mclg5xhaksempjd8ktfj4ejn666xpexvq0qpx9tg8c';
+const EXPIRES_AT = new Date('2026-12-11T12:00:00Z');
+
+const quote = (over: Partial<ChainSwapQuote> = {}): ChainSwapQuote =>
+    ({
+        id: 'q1',
+        depositAsset: { coin: 'btc', network: 'bitcoin' },
+        settleAsset: { coin: 'usdt', network: 'tron' },
+        depositAmount: '0.0002',
+        settleAmount: '7.87',
+        expiresAt: EXPIRES_AT,
+        depositAddress: DEPOSIT_ADDRESS,
+        ...over,
+    }) as ChainSwapQuote;
+
+const lightningQuote = () => quote({ depositAsset: LIGHTNING_BTC_DEPOSIT, depositAddress: INVOICE_20000 });
+
+const prepared = (over: Partial<PreparedBitcoinSale> = {}): PreparedBitcoinSale =>
+    ({
+        quote: quote(),
+        order: {} as PreparedBitcoinSale['order'],
+        deposit: ONCHAIN_BTC_DEPOSIT,
+        depositAddress: DEPOSIT_ADDRESS,
+        depositAmount: '0.0002',
+        depositSats: 20000,
+        settleAmount: '7.87',
+        broadcastBy: new Date(EXPIRES_AT.getTime() - 90_000),
+        ...over,
+    }) as PreparedBitcoinSale;
+
+beforeEach(() => {
+    requestQuote.mockReset();
+});
+
+describe('chooseArkDepositRail', () => {
+    it('uses Lightning only when it is offered and a refund target exists', () => {
+        expect(chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: 'user@example.com' })).toBe('lightning');
+    });
+    it('falls back to on chain without a refund target, since Flashnet refuses a bitcoin one on that route', () => {
+        expect(chooseArkDepositRail({ lightningOffered: true })).toBe('onchain');
+        expect(chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: '  ' })).toBe('onchain');
+        expect(chooseArkDepositRail({ lightningOffered: true, lightningRefundTarget: null })).toBe('onchain');
+    });
+    it('falls back to on chain when the route is not offered', () => {
+        expect(chooseArkDepositRail({ lightningOffered: false, lightningRefundTarget: 'user@example.com' })).toBe('onchain');
+    });
+    it('has no refund target to offer today, so the Bark Vault deposits on chain', () => {
+        expect(arkLightningRefundTarget()).toBeNull();
+    });
+});
+
+describe('depositAssetForSale', () => {
+    it('quotes the Bark Vault over Lightning on that rail and on chain otherwise', () => {
+        expect(depositAssetForSale('ark', 'lightning')).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(depositAssetForSale('ark', 'onchain')).toEqual(ONCHAIN_BTC_DEPOSIT);
+        expect(depositAssetForSale('ark')).toEqual(ONCHAIN_BTC_DEPOSIT);
+    });
+    it('always quotes the on-chain vaults on chain, whatever rail is asked for', () => {
+        expect(depositAssetForSale('hot', 'lightning')).toEqual(ONCHAIN_BTC_DEPOSIT);
+        expect(depositAssetForSale('cold', 'lightning')).toEqual(ONCHAIN_BTC_DEPOSIT);
+    });
+    it('reads the rail back from a prepared sale', () => {
+        expect(railOfSale({ deposit: LIGHTNING_BTC_DEPOSIT })).toBe('lightning');
+        expect(railOfSale({ deposit: ONCHAIN_BTC_DEPOSIT })).toBe('onchain');
+    });
+});
+
+describe('eligibleSaleSources', () => {
+    const balances = [
+        { source: 'hot' as const, spendableSats: 50_000 },
+        { source: 'cold' as const, spendableSats: 20_000 },
+        { source: 'ark' as const, spendableSats: 20_001 },
+    ];
+    it('keeps the wallets holding more than the amount, in the order given', () => {
+        expect(eligibleSaleSources(balances, 20_000)).toEqual(['hot', 'ark']);
+    });
+    it('leaves out a wallet holding exactly the amount, since the fee comes on top', () => {
+        expect(eligibleSaleSources(balances, 20_000)).not.toContain('cold');
+    });
+    it('offers nothing for an empty or unreadable amount', () => {
+        expect(eligibleSaleSources(balances, 0)).toEqual([]);
+        expect(eligibleSaleSources(balances, NaN)).toEqual([]);
+    });
+    it('treats an unreadable balance as nothing to sell', () => {
+        expect(eligibleSaleSources([{ source: 'ark', spendableSats: NaN }], 1)).toEqual([]);
+    });
+});
+
+describe('checkSaleAmount', () => {
+    const pair = { min: '0.00001200', max: '1.5' };
+    it('accepts an amount inside the bounds', () => {
+        expect(checkSaleAmount('0.0002', pair)).toEqual({ ok: true });
+        expect(checkSaleAmount('0.00001200', pair)).toEqual({ ok: true });
+    });
+    it('names the floor, in bitcoin, below it', () => {
+        expect(checkSaleAmount('0.00001', pair)).toEqual({ ok: false, code: 'BELOW_MINIMUM', minBtc: '0.00001200' });
+    });
+    it('names the ceiling above it', () => {
+        expect(checkSaleAmount('2', pair)).toEqual({ ok: false, code: 'ABOVE_MAXIMUM', maxBtc: '1.5' });
+    });
+    it('refuses nothing, zero and nonsense as empty', () => {
+        expect(checkSaleAmount('', pair)).toEqual({ ok: false, code: 'EMPTY' });
+        expect(checkSaleAmount('0', pair)).toEqual({ ok: false, code: 'EMPTY' });
+        expect(checkSaleAmount('abc', pair)).toEqual({ ok: false, code: 'EMPTY' });
+    });
+    it('throws the bound that was crossed as the quote path would', () => {
+        expect(() => assertSaleAmount('0.00001', pair)).toThrow(AmountOutOfRangeError);
+        try {
+            assertSaleAmount('2', pair);
+        } catch (error) {
+            expect((error as AmountOutOfRangeError).max).toBe('1.5');
+            expect((error as AmountOutOfRangeError).min).toBeUndefined();
+        }
+        expect(() => assertSaleAmount('0.0002', pair)).not.toThrow();
+    });
+});
+
+describe('prepareBitcoinSale over Lightning', () => {
+    const request = { amountBtc: '0.0002', settleAddress: TRON_ADDRESS, refundAddress: 'user@example.com' };
+
+    it('books the quote with the Lightning deposit asset', async () => {
+        requestQuote.mockResolvedValue(lightningQuote());
+        const sale = await prepareBitcoinSale({ ...request, deposit: LIGHTNING_BTC_DEPOSIT });
+        expect(requestQuote.mock.calls[0][0]).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(sale.deposit).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(sale.depositAddress).toBe(INVOICE_20000);
+        expect(sale.depositSats).toBe(20000);
+    });
+
+    it('still books on chain when no deposit asset is named', async () => {
+        requestQuote.mockResolvedValue(quote());
+        const sale = await prepareBitcoinSale(request);
+        expect(requestQuote.mock.calls[0][0]).toEqual(ONCHAIN_BTC_DEPOSIT);
+        expect(sale.deposit).toEqual(ONCHAIN_BTC_DEPOSIT);
+        expect(sale.depositSats).toBe(20000);
+    });
+
+    it('refuses a Lightning quote whose invoice asks for a different amount', async () => {
+        requestQuote.mockResolvedValue(quote({ depositAsset: LIGHTNING_BTC_DEPOSIT, depositAddress: INVOICE_20000, depositAmount: '0.00021' }));
+        await expect(prepareBitcoinSale({ ...request, amountBtc: '0.00021', deposit: LIGHTNING_BTC_DEPOSIT })).rejects.toThrow(
+            /different amount/,
+        );
+    });
+
+    it('refuses a Lightning quote whose deposit address is not an invoice', async () => {
+        requestQuote.mockResolvedValue(quote({ depositAsset: LIGHTNING_BTC_DEPOSIT, depositAddress: DEPOSIT_ADDRESS }));
+        await expect(prepareBitcoinSale({ ...request, deposit: LIGHTNING_BTC_DEPOSIT })).rejects.toThrow(ChainSwapError);
+    });
+
+    it('reads sats off an invoice and off a bitcoin amount', () => {
+        expect(invoiceSats(INVOICE_20000)).toBe(20000);
+        expect(satsOfBitcoin('0.0002')).toBe(20000);
+        expect(() => satsOfBitcoin('0.000000001')).toThrow(ChainSwapError);
+    });
+});
+
+describe('arkDestinationForSale', () => {
+    it('classifies an on-chain deposit as a bitcoin address', () => {
+        expect(arkDestinationForSale({ deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: ARK_ONCHAIN_REFUND })).toEqual({
+            kind: 'onchain',
+            value: ARK_ONCHAIN_REFUND,
+        });
+    });
+    it('classifies a Lightning deposit as an invoice', () => {
+        expect(arkDestinationForSale({ deposit: LIGHTNING_BTC_DEPOSIT, depositAddress: INVOICE_20000 }).kind).toBe('ln-invoice');
+    });
+    it('refuses a deposit of the wrong kind for its rail', () => {
+        expect(() => arkDestinationForSale({ deposit: LIGHTNING_BTC_DEPOSIT, depositAddress: ARK_ONCHAIN_REFUND })).toThrow(/invoice/);
+        expect(() => arkDestinationForSale({ deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: INVOICE_20000 })).toThrow(/bitcoin address/);
+        expect(() => arkDestinationForSale({ deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: 'nonsense' })).toThrow();
+    });
+});
+
+describe('paying from the Bark Vault', () => {
+    const fee = { feeSats: 350, grossAmountSats: 20_350, netAmountSats: 20_000, vtxosSpent: ['v1'] };
+    const result = { kind: 'onchain' as const, id: 'txid-1', netAmountSats: 20_000, feeSats: 350 };
+
+    it('asks the vault for the fee of exactly the quoted sats to the quoted address', async () => {
+        const estimate = jest.fn().mockResolvedValue(fee);
+        await expect(estimateArkSaleFee(prepared({ depositAddress: ARK_ONCHAIN_REFUND }), { estimate })).resolves.toEqual(fee);
+        expect(estimate).toHaveBeenCalledWith({ kind: 'onchain', value: ARK_ONCHAIN_REFUND }, 20000);
+    });
+
+    it('pays exactly the quoted sats to the quoted bitcoin address', async () => {
+        const send = jest.fn().mockResolvedValue(result);
+        const now = () => EXPIRES_AT.getTime() - 60_000;
+        await expect(payBitcoinSaleFromArk(prepared({ depositAddress: ARK_ONCHAIN_REFUND }), { send, now })).resolves.toEqual(result);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith({ kind: 'onchain', value: ARK_ONCHAIN_REFUND }, 20000);
+    });
+
+    it('still pays an on-chain deposit after the quote expired, since Flashnet keeps the address', async () => {
+        const send = jest.fn().mockResolvedValue(result);
+        const now = () => EXPIRES_AT.getTime() + 60_000;
+        await payBitcoinSaleFromArk(prepared({ depositAddress: ARK_ONCHAIN_REFUND }), { send, now });
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('pays a Lightning deposit as an invoice while the quote holds', async () => {
+        const send = jest.fn().mockResolvedValue({ ...result, kind: 'ln-invoice', id: 'hash' });
+        const now = () => EXPIRES_AT.getTime() - 1;
+        const sale = prepared({ deposit: LIGHTNING_BTC_DEPOSIT, depositAddress: INVOICE_20000, quote: lightningQuote() });
+        await payBitcoinSaleFromArk(sale, { send, now });
+        expect(send).toHaveBeenCalledWith({ kind: 'ln-invoice', value: INVOICE_20000 }, 20000);
+    });
+
+    it('refuses to pay a Lightning deposit once its quote has expired, without calling the vault', async () => {
+        const send = jest.fn();
+        const now = () => EXPIRES_AT.getTime();
+        const sale = prepared({ deposit: LIGHTNING_BTC_DEPOSIT, depositAddress: INVOICE_20000, quote: lightningQuote() });
+        await expect(payBitcoinSaleFromArk(sale, { send, now })).rejects.toThrow(/expired/);
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('refuses before paying when the deposit is not what the rail needs', async () => {
+        const send = jest.fn();
+        await expect(payBitcoinSaleFromArk(prepared({ depositAddress: INVOICE_20000 }), { send, now: Date.now })).rejects.toThrow();
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('lets the Ark send’s own error through unchanged', async () => {
+        const failure = Object.assign(new Error('Lightning payment failed after several attempts and was refunded.'), {});
+        const send = jest.fn().mockRejectedValue(failure);
+        await expect(payBitcoinSaleFromArk(prepared({ depositAddress: ARK_ONCHAIN_REFUND }), { send, now: Date.now })).rejects.toBe(failure);
+    });
+});

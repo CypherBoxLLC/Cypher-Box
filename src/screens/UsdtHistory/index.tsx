@@ -50,9 +50,13 @@ function detailOf(entry: UsdtHistoryEntry): string {
         case 'swap':
             switch (entry.status) {
                 case 'settled':
-                    return `${formatUsdtExact(entry.amount)} USDT to ${shortId(entry.settleAddress)}`;
+                    return entry.sale
+                        ? `${formatUsdtExact(entry.amount)} USDT for ${entry.sale.btcAmount} BTC from your Bark Vault`
+                        : `${formatUsdtExact(entry.amount)} USDT to ${shortId(entry.settleAddress)}`;
                 case 'refunded':
-                    return 'Returned to your wallet, less fees already paid';
+                    return entry.sale
+                        ? 'Bitcoin returned to your Bark Vault, less fees already paid'
+                        : 'Returned to your wallet, less fees already paid';
                 case 'expired':
                     return 'Did not complete in time';
                 default:
@@ -64,6 +68,7 @@ function detailOf(entry: UsdtHistoryEntry): string {
 function titleOf(entry: UsdtHistoryEntry): string {
     if (entry.kind === 'received') return 'Received';
     if (entry.kind === 'sent') return 'Sent';
+    if (entry.settleNetwork === 'tron') return 'Swapped from bitcoin';
     return entry.settleNetwork === 'bitcoin' ? 'Swapped to bitcoin' : 'Swapped to Lightning';
 }
 

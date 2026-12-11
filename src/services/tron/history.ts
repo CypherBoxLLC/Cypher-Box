@@ -31,11 +31,22 @@ export type UsdtSwapLogEntry = {
     readonly usdtAmount: string;
     /** Bitcoin that arrived, as a decimal string, when the swap settled. */
     readonly settleAmount: string | null;
-    readonly settleNetwork: 'bitcoin' | 'lightning';
+    /** Where the settle side went: bitcoin or Lightning for a deposit, Tron for a sale. */
+    readonly settleNetwork: 'bitcoin' | 'lightning' | 'tron';
     readonly settleAddress: string;
     readonly status: 'settled' | 'refunded' | 'expired' | 'failed';
     /** The Tron transfer that paid the deposit, when one landed. */
     readonly depositTxId?: string;
+    /**
+     * A sale of bitcoin for USDT, the reverse of a deposit. `usdtAmount` is
+     * then the USDT that arrived, `btcAmount` the bitcoin that left, and
+     * `settleTxId` the Tron transfer that delivered the USDT.
+     */
+    readonly sale?: {
+        readonly source: 'ark';
+        readonly btcAmount: string;
+        readonly settleTxId?: string;
+    };
 };
 
 export type UsdtHistoryEntry =
@@ -66,10 +77,11 @@ export type UsdtHistoryEntry =
           readonly amount: string;
           /** Bitcoin that arrived, when it did. */
           readonly settleAmount: string | null;
-          readonly settleNetwork: 'bitcoin' | 'lightning';
+          readonly settleNetwork: UsdtSwapLogEntry['settleNetwork'];
           readonly settleAddress: string;
           readonly status: UsdtSwapLogEntry['status'];
           readonly txID?: string;
+          readonly sale?: UsdtSwapLogEntry['sale'];
       };
 
 const swapEntry = (log: UsdtSwapLogEntry): UsdtHistoryEntry => ({
@@ -82,6 +94,7 @@ const swapEntry = (log: UsdtSwapLogEntry): UsdtHistoryEntry => ({
     settleAddress: log.settleAddress,
     status: log.status,
     ...(log.depositTxId ? { txID: log.depositTxId } : {}),
+    ...(log.sale ? { sale: log.sale } : {}),
 });
 
 /**
@@ -100,11 +113,15 @@ export function buildUsdtHistory(
     swaps: readonly UsdtSwapLogEntry[] = [],
 ): UsdtHistoryEntry[] {
     const paidBySwap = new Set(swaps.map(s => s.depositTxId).filter((id): id is string => !!id));
+    // The USDT a sale delivered arrives as an ordinary transfer in. The sale
+    // row says where it came from, so the bare "received" half is left out.
+    const deliveredBySale = new Set(swaps.map(s => s.sale?.settleTxId).filter((id): id is string => !!id));
 
     const entries: UsdtHistoryEntry[] = [];
     for (const t of transfers) {
         const amount = unitsToDecimal(t.valueUnits, USDT_DECIMALS);
         if (t.to === address) {
+            if (deliveredBySale.has(t.txID)) continue;
             entries.push({
                 kind: 'received',
                 id: `in:${t.txID}`,

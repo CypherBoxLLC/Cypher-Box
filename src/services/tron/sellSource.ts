@@ -1,0 +1,215 @@
+/**
+ * Where the bitcoin for a USDT sale comes from, and how the Bark Vault pays it.
+ *
+ * The sell flow (sellConversion.ts) books a quote and hands back an address
+ * and an exact amount. Which vault pays that is decided here:
+ *
+ *   - The Hot and Cold Vaults pay on chain through the app's existing vault
+ *     send, which picks capsules, prices the miner fee and broadcasts. This
+ *     module only says whether they qualify; it never spends from them.
+ *   - The Bark Vault pays through services/ark/send, which can pay a bitcoin
+ *     address (a cooperative offboard) or a BOLT11 invoice. Both are one
+ *     call, and this module makes it, with the amount the quote fixed.
+ *
+ * Which rail the Bark Vault uses is a separate question from which rails
+ * Flashnet offers. Flashnet's limits route does offer lightning:BTC to
+ * tron:USDT (read 2026-12-11: exact_in, 1,200 sats up, about $114k notional
+ * at most; its quote then carries a BOLT11 invoice as the deposit address).
+ * But a quote on that route refuses a bitcoin address as the refund target
+ * ("refundAddress must be a valid Lightning refund target", read the same
+ * day) and takes a Lightning address instead. The Bark Vault has no Lightning
+ * address of its own, and a refund is where Flashnet sends the sats if the
+ * Tron leg fails after it has been paid, so sending them anywhere the user
+ * does not own is not an option. Until the app can name a Lightning refund
+ * target of the user's, the Bark Vault deposits on chain, where the refund
+ * address is the vault's own bitcoin address. The Lightning rail is wired
+ * through here all the same, so supplying a target is all it takes.
+ *
+ * Nothing here logs.
+ */
+
+import type { ChainAsset, ChainSwapPair } from '../chainSwap';
+import { AmountOutOfRangeError } from '../chainSwap';
+import type { ArkDestination, ArkSendFeeView, ArkSendResult } from '../ark/send';
+import { LIGHTNING_BTC_DEPOSIT, ONCHAIN_BTC_DEPOSIT, type PreparedBitcoinSale } from './sellConversion';
+
+/**
+ * The Ark send module, loaded when first needed rather than at import.
+ *
+ * It pulls in the Bark SDK's native module, which the Tron code and its tests
+ * otherwise never touch. The pure functions here (rail, eligibility, limits)
+ * must stay usable without a wallet open or a native binary present.
+ */
+const arkSend = () => require('../ark/send') as typeof import('../ark/send');
+
+/** The wallets that can sell bitcoin. CoinOS holds the user's sats elsewhere, so it cannot. */
+export type BitcoinSaleSource = 'hot' | 'cold' | 'ark';
+
+export const isBitcoinSaleSource = (wallet: string): wallet is BitcoinSaleSource =>
+    wallet === 'hot' || wallet === 'cold' || wallet === 'ark';
+
+/** How the Bark Vault pays the deposit. */
+export type ArkDepositRail = 'lightning' | 'onchain';
+
+/**
+ * Which rail the Bark Vault should use.
+ *
+ * Lightning only when Flashnet offers the route AND there is a Lightning
+ * refund target of the user's to give it; otherwise on chain, where the
+ * refund address is the vault's own. See the module comment for why.
+ */
+export function chooseArkDepositRail(input: {
+    readonly lightningOffered: boolean;
+    readonly lightningRefundTarget?: string | null;
+}): ArkDepositRail {
+    const target = input.lightningRefundTarget?.trim();
+    return input.lightningOffered && !!target ? 'lightning' : 'onchain';
+}
+
+/** The asset a quote must be booked with for this source and rail. */
+export function depositAssetForSale(source: BitcoinSaleSource, rail: ArkDepositRail = 'onchain'): ChainAsset {
+    return source === 'ark' && rail === 'lightning' ? LIGHTNING_BTC_DEPOSIT : ONCHAIN_BTC_DEPOSIT;
+}
+
+/** The rail a prepared sale is paid over, read from the asset it was quoted with. */
+export function railOfSale(prepared: Pick<PreparedBitcoinSale, 'deposit'>): ArkDepositRail {
+    return prepared.deposit.network === 'lightning' ? 'lightning' : 'onchain';
+}
+
+export type SaleSourceBalance = {
+    readonly source: BitcoinSaleSource;
+    /** What the wallet can send right now, in sats. */
+    readonly spendableSats: number;
+};
+
+/**
+ * The sources that exist and hold enough for this sale.
+ *
+ * `amountSats` is what reaches Flashnet. Every source pays its fee on top of
+ * that, and the fee is not known until the send is built, so a wallet holding
+ * exactly the amount is left out: it cannot pay. The exact fee is checked
+ * again against the balance where it is known.
+ */
+export function eligibleSaleSources(
+    balances: readonly SaleSourceBalance[],
+    amountSats: number,
+): BitcoinSaleSource[] {
+    if (!Number.isFinite(amountSats) || amountSats <= 0) return [];
+    return balances.filter(b => Number.isFinite(b.spendableSats) && b.spendableSats > amountSats).map(b => b.source);
+}
+
+export type SaleAmountCheck =
+    | { readonly ok: true }
+    | { readonly ok: false; readonly code: 'EMPTY' }
+    | { readonly ok: false; readonly code: 'BELOW_MINIMUM'; readonly minBtc: string }
+    | { readonly ok: false; readonly code: 'ABOVE_MAXIMUM'; readonly maxBtc: string };
+
+/**
+ * The amount against the route's bounds, in bitcoin.
+ *
+ * The bounds are Flashnet's for the deposit asset the quote will use, from
+ * getFlashnetPair, so a Lightning deposit is judged against the Lightning
+ * route's floor (1,200 sats) and an on-chain one against its own (about
+ * 6,200 sats at a 10 sat/vB reference rate, more when fees are higher).
+ */
+export function checkSaleAmount(amountBtc: string, pair: Pick<ChainSwapPair, 'min' | 'max'>): SaleAmountCheck {
+    const amount = Number(amountBtc);
+    if (!amountBtc || !Number.isFinite(amount) || amount <= 0) return { ok: false, code: 'EMPTY' };
+    if (Number(pair.min) > amount) return { ok: false, code: 'BELOW_MINIMUM', minBtc: pair.min };
+    if (Number(pair.max) < amount) return { ok: false, code: 'ABOVE_MAXIMUM', maxBtc: pair.max };
+    return { ok: true };
+}
+
+/** The same check, thrown as the error the quote path would raise. */
+export function assertSaleAmount(amountBtc: string, pair: Pick<ChainSwapPair, 'min' | 'max'>): void {
+    const check = checkSaleAmount(amountBtc, pair);
+    if (check.ok) return;
+    if (check.code === 'BELOW_MINIMUM') throw new AmountOutOfRangeError(amountBtc, check.minBtc, undefined);
+    if (check.code === 'ABOVE_MAXIMUM') throw new AmountOutOfRangeError(amountBtc, undefined, check.maxBtc);
+    throw new AmountOutOfRangeError(amountBtc, pair.min, pair.max);
+}
+
+/**
+ * The deposit as something the Bark Vault can pay.
+ *
+ * A quote on the on-chain route must carry a bitcoin address, and one on the
+ * Lightning route a BOLT11 invoice. Anything else is refused before any send
+ * is attempted: the classification picks the SDK method, and the wrong one
+ * would fail late or, worse, pay the wrong kind of thing.
+ */
+export function arkDestinationForSale(prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress'>): ArkDestination {
+    const dest = arkSend().classifyArkDestination(prepared.depositAddress);
+    const expected = railOfSale(prepared) === 'lightning' ? 'ln-invoice' : 'onchain';
+    if (dest.kind !== expected) {
+        throw new Error(
+            expected === 'ln-invoice'
+                ? 'Flashnet gave a Lightning quote with no invoice to pay'
+                : 'Flashnet gave an on-chain quote with no bitcoin address to pay',
+        );
+    }
+    return dest;
+}
+
+export type ArkSaleDeps = {
+    readonly estimate: (dest: ArkDestination, amountSats: number) => Promise<ArkSendFeeView>;
+    readonly send: (dest: ArkDestination, amountSats: number) => Promise<ArkSendResult>;
+    readonly now: () => number;
+};
+
+const DEFAULT_DEPS: ArkSaleDeps = {
+    estimate: (dest, amountSats) => arkSend().estimateArkSendFee(dest, amountSats),
+    send: (dest, amountSats) => arkSend().executeArkSend(dest, amountSats),
+    now: () => Date.now(),
+};
+
+/**
+ * What paying this sale from the Bark Vault costs.
+ *
+ * `grossAmountSats` is what leaves the vault: the deposit plus the fee, since
+ * bark adds its fee on top and the recipient gets the amount asked for. That
+ * is the figure to check against the spendable balance.
+ */
+export function estimateArkSaleFee(
+    prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress' | 'depositSats'>,
+    deps: Pick<ArkSaleDeps, 'estimate'> = DEFAULT_DEPS,
+): Promise<ArkSendFeeView> {
+    return deps.estimate(arkDestinationForSale(prepared), prepared.depositSats);
+}
+
+/**
+ * Pay the deposit from the Bark Vault.
+ *
+ * Exactly `depositSats`, to exactly the destination the quote named. A
+ * Lightning deposit is refused once the quote has expired, because its
+ * invoice dies with it. An on-chain one is not: Flashnet keeps the address
+ * and takes a late deposit at the price of the moment, which the screen says
+ * before this is called, and refusing here would only strand a user whose
+ * round took a while.
+ *
+ * Errors pass through from the Ark send. One flagged indeterminate (see
+ * services/ark/indeterminate) means the payment may have gone out, and the
+ * caller must not describe the sats as safe or offer to pay again.
+ */
+export async function payBitcoinSaleFromArk(
+    prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress' | 'depositSats' | 'quote'>,
+    deps: Pick<ArkSaleDeps, 'send' | 'now'> = DEFAULT_DEPS,
+): Promise<ArkSendResult> {
+    const dest = arkDestinationForSale(prepared);
+    if (dest.kind === 'ln-invoice' && deps.now() >= prepared.quote.expiresAt.getTime()) {
+        throw new Error('This quote has expired, and its invoice with it. Get a new quote.');
+    }
+    return deps.send(dest, prepared.depositSats);
+}
+
+/**
+ * A Lightning refund target of the user's for a Bark Vault sale, or null.
+ *
+ * None exists today: the Bark Vault issues invoices, not a Lightning address,
+ * and a refund target has to outlive a single invoice. Returning one here is
+ * what switches the Bark Vault to the Lightning rail (see chooseArkDepositRail).
+ * Whatever is returned must be an address the user controls, since it is where
+ * Flashnet sends the sats back if the Tron leg fails after payment.
+ */
+export function arkLightningRefundTarget(): string | null {
+    return null;
+}
