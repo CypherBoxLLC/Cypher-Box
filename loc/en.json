@@ -3021,6 +3021,8 @@
       "below_min": "The smallest sale from a Bark Vault is {sats} sats. Enter a larger amount.",
       "above_max": "The most one swap can take is {btc} BTC. Enter a smaller amount.",
       "quote_failed": "Could not price this sale. Try again.",
+      "too_small_for_route": "Flashnet needs about {usd} for a sale paid on chain, because the network fees come out of it. Enter a larger amount.",
+      "too_small_for_route_unknown": "This amount is too small for a sale paid on chain, because the network fees come out of it. Enter a larger amount.",
       "could_not_start": "The swap could not start. Nothing was sent. Get a new quote to try again.",
       "step_sent": "Bitcoin sent from Bark Vault",
       "step_received": "Received by Flashnet",

@@ -130,6 +130,24 @@ export function assertSaleAmount(amountBtc: string, pair: Pick<ChainSwapPair, 'm
 }
 
 /**
+ * Flashnet's own floor for a route, read from its refusal.
+ *
+ * The limits route states a minimum per source asset, but a quote can still
+ * be refused below a higher floor that depends on the moment's fees: "Order
+ * too small to fund execution gas ... the estimated minimum order size is
+ * ~$41.34", or "Quoted output does not cover swap gas reimbursements". Those
+ * are amount problems, not outages, so the screen should ask for a larger
+ * amount. Returns the dollar figure Flashnet named, an empty string when it
+ * named none, and null when the error is something else.
+ */
+export function saleTooSmallFloor(error: unknown): string | null {
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    if (!/too small|does not cover swap gas|gas reimbursement/i.test(message)) return null;
+    const named = /\$\s?([0-9][0-9,]*(?:\.[0-9]+)?)/.exec(message);
+    return named ? `$${named[1]}` : '';
+}
+
+/**
  * The deposit as something the Bark Vault can pay.
  *
  * A quote on the on-chain route must carry a bitcoin address, and one on the

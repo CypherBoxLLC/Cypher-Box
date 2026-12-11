@@ -26,6 +26,7 @@ import {
     depositAssetForSale,
     estimateArkSaleFee,
     railOfSale,
+    saleTooSmallFloor,
 } from "@Cypher/services/tron/sellSource";
 import { formatSats } from "@Cypher/services/tron/swapDestination";
 import { describeQuoteError, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
@@ -88,6 +89,13 @@ function describeSaleError(error: unknown): QuoteRefusal {
         if (error.max !== undefined) {
             return { message: fmt(t.above_max, { btc: error.max }), action: 'change_amount' };
         }
+    }
+    const floor = saleTooSmallFloor(error);
+    if (floor !== null) {
+        return {
+            message: floor ? fmt(t.too_small_for_route, { usd: floor }) : t.too_small_for_route_unknown,
+            action: 'change_amount',
+        };
     }
     const generic = describeQuoteError(error, false);
     // The deposit refusals are worded for USDT; this quote deposits bitcoin.

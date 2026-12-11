@@ -295,3 +295,23 @@ describe('paying from the Bark Vault', () => {
         await expect(payBitcoinSaleFromArk(prepared({ depositAddress: ARK_ONCHAIN_REFUND }), { send, now: Date.now })).rejects.toBe(failure);
     });
 });
+
+describe('saleTooSmallFloor', () => {
+    const { saleTooSmallFloor } = require('../../src/services/tron/sellSource') as typeof import('../../src/services/tron/sellSource');
+
+    it('reads the dollar floor Flashnet names', () => {
+        const error = new Error(
+            'Order too small to fund execution gas: source gas reserve exceeds 2500 bps of its input; the estimated minimum order size is ~$41.34',
+        );
+        expect(saleTooSmallFloor(error)).toBe('$41.34');
+    });
+
+    it('recognises the gas reimbursement refusal without a figure', () => {
+        expect(saleTooSmallFloor(new Error('Quoted output does not cover swap gas reimbursements'))).toBe('');
+    });
+
+    it('leaves other errors alone', () => {
+        expect(saleTooSmallFloor(new Error('Flashnet is unavailable'))).toBeNull();
+        expect(saleTooSmallFloor(undefined)).toBeNull();
+    });
+});
