@@ -80,6 +80,20 @@ describe('describeUsdtSwap for a sale', () => {
         expect(describeUsdtSwap(lightning).detail).toMatch(/Lightning/);
     });
 
+    it('says the USDT can take minutes after a Lightning payment, and that leaving is safe', () => {
+        // Measured on mainnet 2026-12-11: the Lightning payment settled in
+        // about 5 seconds, the Tron payout came several minutes later.
+        const lightning = sale({ sale: { ...sale().sale!, rail: 'lightning' } });
+        expect(describeUsdtSwap(lightning).detail).toMatch(/few minutes/);
+        expect(describeUsdtSwap(lightning).detail).toMatch(/safe to leave/);
+        for (const status of ['processing', 'settling'] as const) {
+            expect(describeUsdtSwap(sale({ sale: lightning.sale }, { status })).detail).toMatch(/few minutes/);
+        }
+        const slow = describeUsdtSwap(sale({ stall: 'slow', sale: { ...sale().sale!, rail: 'lightning' } }, { status: 'processing' }));
+        expect(slow.notice).toMatch(/minutes/);
+        expect(slow.notice).toMatch(/safe to leave/);
+    });
+
     it('tells a stall during on-chain confirmation as slow, not as a problem', () => {
         const stalled = describeUsdtSwap(sale({ stall: 'stalled' }, { status: 'confirming' }));
         expect(stalled.tone).toBe('working');
@@ -127,6 +141,39 @@ describe('describeUsdtSwap for a sale', () => {
 });
 
 describe('a sale in history', () => {
+    it('lists the sale under way as pending from the moment the vault paid', () => {
+        for (const phase of ['following', 'checking', 'unconfirmed'] as const) {
+            const [e] = buildUsdtHistory(TRON_ADDRESS, [], [], sale({ phase }));
+            expect(e.kind === 'swap' && e.status).toBe('pending');
+            expect(e.kind === 'swap' && e.amount).toBe('7.87');
+            expect(e.kind === 'swap' && e.sale?.btcAmount).toBe('0.0002');
+            expect(e.id).toBe('swap:q_sale_0001');
+        }
+    });
+
+    it('does not list a sale that has not paid, or one that ended, as pending', () => {
+        for (const phase of ['sending', 'not_sent', 'finished'] as const) {
+            expect(buildUsdtHistory(TRON_ADDRESS, [], [], sale({ phase }))).toEqual([]);
+        }
+        expect(buildUsdtHistory(TRON_ADDRESS, [], [], null)).toEqual([]);
+    });
+
+    it('lets the receipt win once the log has the same sale', () => {
+        const log = {
+            id: 'q_sale_0001',
+            atMs: T0 + 61_000,
+            usdtAmount: '7.81',
+            settleAmount: '7.81',
+            settleNetwork: 'tron' as const,
+            settleAddress: TRON_ADDRESS,
+            status: 'settled' as const,
+            sale: { source: 'ark' as const, btcAmount: '0.0002' },
+        };
+        const entries = buildUsdtHistory(TRON_ADDRESS, [], [log], sale({ phase: 'following' }));
+        expect(entries).toHaveLength(1);
+        expect(entries[0].kind === 'swap' && entries[0].status).toBe('settled');
+    });
+
     it('drops the received transfer that a settled sale delivered', () => {
         const transfers = [
             { txID: 'tron-tx-hash', from: 'TFlashnet000000000000000000000000000', to: TRON_ADDRESS, valueUnits: '7810000', atMs: T0 + 60_000 },
