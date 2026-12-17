@@ -1019,6 +1019,7 @@
         "no_hot_vault_address_body": "Could not derive a Hot Vault address to recover to.",
         "recover_confirm_title": "Recover stuck funds",
         "recover_confirm_body": "Send {amount} sats back to your Hot Vault? This is an on-chain transaction. The network fee is about {fee} sats.",
+        "recover_confirm_body_deposits": "Send {amount} sats back to your Hot Vault? This is an on-chain transaction. The network fee is about {fee} sats because the funds are in {count} separate deposits.",
         "recover": "Recover",
         "nothing_to_recover_title": "Nothing to recover",
         "nothing_to_recover_body": "These funds already cleared.",
@@ -2292,6 +2293,7 @@
         "no_hot_vault_address_message": "Could not derive a Hot Vault address to release to.",
         "release_title": "Release on-chain funds",
         "release_message": "Send {sats} sats back to your Hot Vault? This is an on-chain transaction; the network fee is about {fee} sats.",
+        "release_message_deposits": "Send {sats} sats back to your Hot Vault? This is an on-chain transaction; the network fee is about {fee} sats because the funds are in {count} separate deposits.",
         "release_button": "Release",
         "nothing_to_release_title": "Nothing to release",
         "already_cleared": "These funds already cleared.",
@@ -2396,6 +2398,7 @@
         "onchain_funds": "On-chain funds",
         "reserved_desc": "{sats} sats are reserved on-chain to pay Emergency Exit fees. Start the exit at least 1 day before your soonest capsule expires. It unrolls on-chain and needs time to confirm, so it is not a last-minute rescue.",
         "unreserved_desc": "{sats} sats are sitting in your on-chain wallet. Reserve them to pay Emergency Exit fees, add more, or release them back to your Hot Vault.",
+        "confirming_line": "{sats} sats are on the way. They count toward exit fees once they confirm on-chain.",
         "reserved_below_recommended": "You reserved less than the recommended {sats} sats. A fee spike could stall the exit.",
         "reserved_toast": "Reserved for exit fees.",
         "reserve_as_exit_fee": "Reserve as exit fee",
@@ -3177,7 +3180,10 @@
       },
       "ark_recover": {
         "no_address": "No Bitcoin address to recover to.",
-        "too_small": "Too small to recover. The network fee is larger than the stuck amount."
+        "too_small": "Too small to recover. The network fee is larger than the stuck amount.",
+        "exit_running": "On-chain funds can't be moved while an Emergency Exit is running. The exit pays its network fees from them.",
+        "wait_confirming": "{sats} sats are still confirming on-chain. Try again once every deposit has confirmed.",
+        "fee_changed": "Nothing was sent because the amount no longer matches what was shown. Your funds are unchanged. Try again to see the current amount."
       },
       "exit_phase": {
         "under_a_minute": "under a minute",

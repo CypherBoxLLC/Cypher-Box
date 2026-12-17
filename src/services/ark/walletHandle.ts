@@ -18,6 +18,8 @@ import { arkDatadirHasWallet, deleteArkDatadir, ensureArkDatadir } from './datad
 import { ensureBackgroundArkSeed, recordSavedSeedConsent } from './backgroundKeychain';
 import { resolveArkSeedForRestore } from './seedResolve';
 import { ARK_VAULT_EXISTS } from './createErrors';
+import { scanArkOnchainAfterSeedRestore } from './onchainRestoreScan';
+import type { ReserveDeposit } from './reserveRelease';
 
 const KEYCHAIN_SERVICE = 'ark-seed-phrase';
 
@@ -59,6 +61,20 @@ export function setLastOnchainBalanceSats(confirmedSats: number, pendingSats: nu
 
 export function getLastOnchainBalanceSats(): { confirmedSats: number; pendingSats: number } {
     return { confirmedSats: lastOnchainConfirmedSats, pendingSats: lastOnchainPendingSats };
+}
+
+// The deposits behind that balance, read in the same sync tick so the count
+// always matches the confirmed figure the UI shows. A release sizes its fee
+// from how many deposits it spends (recoverOnchainBoard). Null until the first
+// successful read, or when the binding has no utxos().
+let lastOnchainDeposits: ReserveDeposit[] | null = null;
+
+export function setLastOnchainDeposits(deposits: ReserveDeposit[] | null): void {
+    lastOnchainDeposits = deposits;
+}
+
+export function getLastOnchainDeposits(): ReserveDeposit[] | null {
+    return lastOnchainDeposits;
 }
 
 // Report from the most recent recovery open, so the recovery UI can tell the
@@ -437,6 +453,11 @@ export async function createArkWallet(
         } catch (repErr) {
             console.warn('[Ark recover] recoveryReport() threw:', repErr);
         }
+        // The recovery above rebuilds VTXOs only. The on-chain wallet's coins
+        // (the exit fee reserve, deposits too small to board) need their own
+        // one-time scan, or they stay hidden on a restored vault. Best-effort,
+        // never throws; see onchainRestoreScan.ts.
+        await scanArkOnchainAfterSeedRestore(onchainHandle);
     }
     startWatcher();
     // Onchain wallet was created + pinned at open above (bark 0.15.0), so no
@@ -554,6 +575,7 @@ export async function clearArkWalletHandle(): Promise<void> {
     cachedMnemonic = null;
     lastOnchainConfirmedSats = 0;
     lastOnchainPendingSats = 0;
+    lastOnchainDeposits = null;
     // Only the forceRescan branch of createArkWallet refreshes this, so without
     // a teardown reset a report could outlive its wallet and be read back after
     // a later non-recovery open.

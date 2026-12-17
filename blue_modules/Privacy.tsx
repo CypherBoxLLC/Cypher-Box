@@ -7,6 +7,8 @@ interface PrivacyComponent extends React.FC {
   disableBlurAllowingScreenshots: () => void;
   protectSecret: () => void;
   releaseSecret: () => void;
+  hideFromAppSwitcher: () => void;
+  releaseFromAppSwitcher: () => void;
 }
 
 const Privacy: PrivacyComponent = () => {
@@ -35,6 +37,14 @@ Privacy.protectSecret = () => {
 };
 
 Privacy.releaseSecret = () => {
+  // no-op on unsupported platforms
+};
+
+Privacy.hideFromAppSwitcher = () => {
+  // no-op on unsupported platforms
+};
+
+Privacy.releaseFromAppSwitcher = () => {
   // no-op on unsupported platforms
 };
 
