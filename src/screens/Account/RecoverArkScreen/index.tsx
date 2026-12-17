@@ -43,6 +43,7 @@ import styles from "./styles";
 import backupErrorText from "./backupErrorText";
 import loc from "../../../../loc";
 import { arkSeedKeychainText } from "@Cypher/helpers/arkSeedKeychainText";
+import useHideFromAppSwitcher from "@Cypher/custom-hooks/useHideFromAppSwitcher";
 
 /**
  * Keychain convention: MUST match seedKeychain.ts / recover.ts / reset.ts.
@@ -513,6 +514,8 @@ export default function RecoverArkScreen() {
     // install / new device — typing is the only way in) OR when the user
     // explicitly opted into typing from the Face ID chooser.
     const showTypeView = mode === 'type' || keychainHasSeed === false;
+    // The typed words are plain text: keep them out of the app switcher while the grid is up. Screenshots stay allowed.
+    useHideFromAppSwitcher(showTypeView);
 
     // The seed-only CTA lives in TypeSeedView only. In ChooseView the restore
     // buttons appear only once `unlockedMnemonic` is set, and "Type seed

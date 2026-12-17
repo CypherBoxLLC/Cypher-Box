@@ -94,6 +94,7 @@ import { recordEvent } from "@Cypher/stores/eventLogStore";
 import { getArkExitCorrelationId, setArkExitCorrelationId } from "@Cypher/services/activityCursors";
 import loc from "../../../../loc";
 import { arkSeedKeychainText } from "@Cypher/helpers/arkSeedKeychainText";
+import useHideFromAppSwitcher from "@Cypher/custom-hooks/useHideFromAppSwitcher";
 
 interface Props {
   receiveType: boolean;
@@ -449,6 +450,8 @@ export function ArkSettingsBody({ view = 'backup' }: { view?: 'backup' | 'action
   };
   const [words, setWords] = useState<string[] | null>(null);
   const [revealing, setRevealing] = useState(false);
+  // Keep the shown seed out of the app switcher until Hide. Screenshots stay allowed.
+  useHideFromAppSwitcher(words !== null);
 
   // Backup status — surfaced in the Settings panel so users can verify
   // each rail (local on-device + iCloud Drive on iOS / Google Drive on

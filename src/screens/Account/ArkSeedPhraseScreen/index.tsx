@@ -37,6 +37,7 @@ import { recordEvent } from "@Cypher/stores/eventLogStore";
 import styles from "./styles";
 import loc from "../../../../loc";
 import { arkSeedKeychainText } from "@Cypher/helpers/arkSeedKeychainText";
+import useHideFromAppSwitcher from "@Cypher/custom-hooks/useHideFromAppSwitcher";
 
 /**
  * Ark Keychain storage convention.
@@ -151,6 +152,9 @@ export default function ArkSeedPhraseScreen() {
 
     const [revealed, setRevealed] = useState(false);
     const [revealing, setRevealing] = useState(false);
+    // The words are in the view tree from the start (under the blur until Reveal), so keep them out of the app
+    // switcher for as long as this screen is open. Screenshots stay allowed.
+    useHideFromAppSwitcher();
     const [saveToKeychain, setSaveToKeychain] = useState(true);
     // Android-only: live tracking of Google Drive auth state. Probed on
     // mount + after the Connect button resolves, so the button label
