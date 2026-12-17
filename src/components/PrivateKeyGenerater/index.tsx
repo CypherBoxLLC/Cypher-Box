@@ -10,6 +10,7 @@ import { AbstractWallet } from '../../../class';
 import { useTheme } from '../../../components/themes';
 import useAuthStore from "@Cypher/stores/authStore";
 import useProtectSecret from "../../custom-hooks/useProtectSecret";
+import useHideFromAppSwitcher from "../../custom-hooks/useHideFromAppSwitcher";
 import { mnemonicToSeedQR, seedQRGrid } from "@Cypher/helpers/seedQR";
 import { dispatchNavigate } from "@Cypher/helpers";
 import SeedQRGrid from "../SeedQRGrid";
@@ -43,9 +44,9 @@ export default function PrivateKeyGenerater({ callNext }: Props) {
             return null;
         }
     }, [wallet]);
-    // the words are in the view tree from the start, under the reveal overlay: hide them from the app switcher and,
-    // on Android, from screenshots for as long as this is shown
-    useProtectSecret();
+    // the words are in the view tree from the start, under the reveal overlay: hide them from the app switcher for as
+    // long as this is shown. Screenshots of the words stay allowed; the SeedQR tab blocks them below.
+    useHideFromAppSwitcher();
 
     useEffect(() => {
         const entries = wallet?.getSecret().split(/\s/).entries();
@@ -83,6 +84,8 @@ export default function PrivateKeyGenerater({ callNext }: Props) {
     ];
 
     const showSeedQR = isView && format === 'seedqr' && grid;
+    // the SeedQR is protected like the full-screen SeedQR backup: on Android it can't be screenshotted
+    useProtectSecret(!!showSeedQR);
 
     return (
         <View>

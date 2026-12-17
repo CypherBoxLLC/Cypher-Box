@@ -17,6 +17,7 @@ import {
 } from '@Cypher/services/hotVaultKeychain';
 import { recordEvent } from '@Cypher/stores/eventLogStore';
 import { hotVaultKeychainText } from '@Cypher/helpers/hotVaultKeychainText';
+import useHideFromAppSwitcher from '@Cypher/custom-hooks/useHideFromAppSwitcher';
 import loc, { formatBalance } from '../../../loc';
 import { BitcoinUnit } from '../../../models/bitcoinUnits';
 
@@ -81,6 +82,8 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export default function RecoverSavingVault({ route }: Props) {
     const [secretWords, setSecretWords] = useState<string[]>(Array(inputs.length).fill(''));
+    // The typed words are plain text: keep them out of the app switcher. Screenshots stay allowed.
+    useHideFromAppSwitcher();
     const { addAndSaveWallet, wallets } = useContext(BlueStorageContext);
     const { setWalletID, setHotVaultKeychainBackup } = useAuthStore();
     // iPhone Keychain or Android Keystore wording, in the current language
