@@ -45,8 +45,8 @@
 import loc from '../../../loc';
 
 /** Per exit-tree level: the CPFP child (anchor input + funding input + change)
- *  that bumps that level. Upper-bounded; matches RECOVER_EST_VSIZE in
- *  ./recoverOnchainBoard.ts. Applied `exitDepth` times per capsule. */
+ *  that bumps that level. Upper-bounded for one funding input. Applied
+ *  `exitDepth` times per capsule. */
 export const CPFP_CHILD_VB = 150;
 
 /** Fallback per-capsule vsize used only when the SDK reports

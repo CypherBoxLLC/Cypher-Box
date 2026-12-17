@@ -49,8 +49,8 @@ export type { ArkRecoveryOutcome } from './walletHandle';
 export { fetchArkBalance, applyExpiredVtxoFilter } from './balance';
 export type { ArkBalanceSummary } from './balance';
 
-export { estimateArkOnchainRecover, recoverArkOnchainBoard } from './recoverOnchainBoard';
-export type { ArkOnchainRecoverEstimate, ArkOnchainRecoverResult } from './recoverOnchainBoard';
+export { arkOnchainRecoverBlockedMessage, estimateArkOnchainRecover, recoverArkOnchainBoard } from './recoverOnchainBoard';
+export type { ArkOnchainRecoverBlocked, ArkOnchainRecoverEstimate, ArkOnchainRecoverResult } from './recoverOnchainBoard';
 
 export { fetchArkVtxos, isVtxoMidRound, sumMidRoundVtxos } from './vtxos';
 export type { ArkVtxoView, ArkVtxoList } from './vtxos';
