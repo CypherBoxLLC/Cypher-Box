@@ -1,6 +1,7 @@
 import * as Keychain from 'react-native-keychain';
 
-import { readBackgroundArkSeed } from './backgroundKeychain';
+import { readBackgroundArkSeed, seedOnDeviceConsented } from './backgroundKeychain';
+import { saveArkSeedToKeychain } from './seedKeychain';
 
 /**
  * The biometry-gated primary Ark seed entry. MUST stay in sync with
@@ -59,4 +60,65 @@ export async function resolveArkSeedForRestore(): Promise<ResolvedArkSeed> {
     }
 
     return { seed: null, recoveredFromBackup: false, primaryError };
+}
+
+/**
+ * Whether the gated entry is gone for good, as opposed to declined or briefly
+ * unreadable.
+ *
+ * Two ways it is lost, both of which leave the vault running on the background
+ * copy alone:
+ *   - the read resolves with nothing: iOS deleted the entry because the device
+ *     passcode was turned off (even briefly), and turning it back on does not
+ *     bring it back;
+ *   - Android throws KeyPermanentlyInvalidatedException ("Key permanently
+ *     invalidated", wrapped by react-native-keychain) once a new fingerprint
+ *     is enrolled, and every later read fails the same way.
+ *
+ * Everything else is NOT lost: a cancelled or failed prompt (iOS -128 /
+ * -25293, Android "code: N, msg: ..."), a read attempted while the app is in
+ * the background, a one-off keystore fault. The entry may still be fine there,
+ * so it must not be touched.
+ */
+export function arkPrimarySeedLost(resolved: ResolvedArkSeed): boolean {
+    if (!resolved.recoveredFromBackup || !resolved.seed) return false;
+    if (!resolved.primaryError) return true;
+    return /permanently invalidated|KeyPermanentlyInvalidated/i.test(resolved.primaryError.message ?? '');
+}
+
+/**
+ * Put the seed back in the gated entry after the vault reopened without it.
+ *
+ * Without this the vault keeps working from the background copy, but every
+ * action that reads the gated entry (Show seed phrase, the manual backup
+ * export, Delete, recovering with Face ID / fingerprint after a reinstall)
+ * reports that there is no seed, and the background copy itself is dropped
+ * once the vault is empty. Nothing else ever writes the gated entry again.
+ *
+ * Call ONLY with a seed that has just opened this vault's datadir, so it is
+ * this vault's seed, and only when arkPrimarySeedLost() says the entry is gone.
+ * Skipped unless the user chose to keep the seed on this device.
+ *
+ * The stale entry is removed first: on Android a write to an existing entry
+ * reuses its key pair, so writing over an invalidated key would store the seed
+ * where it still cannot be read. saveArkSeedToKeychain keeps the gate rules (it
+ * refuses to leave a copy that is not bound to a strong biometric). Best-effort:
+ * on an iPhone with no passcode the write fails and is retried at the next
+ * launch.
+ */
+export async function resaveLostArkSeed(seed: string): Promise<void> {
+    if (!seed || !seedOnDeviceConsented()) return;
+    try {
+        await Keychain.resetGenericPassword({ service: ARK_SEED_KEYCHAIN_SERVICE });
+    } catch (_) {
+        // Already absent. The write below is what matters.
+    }
+    try {
+        const result = await saveArkSeedToKeychain(seed);
+        if (!result.ok) {
+            console.warn('[Ark] could not save the seed back to its gated entry:', result.kind);
+        }
+    } catch (err: any) {
+        console.warn('[Ark] could not save the seed back to its gated entry:', err?.message ?? err);
+    }
 }
