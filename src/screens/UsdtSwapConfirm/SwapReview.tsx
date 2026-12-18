@@ -386,6 +386,15 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 {buying && wallet === 'ark' && available.includes('ark') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.bark_payout_note}</Text>
                 )}
+                {buying && !!wallet && isVaultPayoutWallet(wallet) && available.includes(wallet) && (
+                    <Text style={[review.feeLabel, review.railNote]}>
+                        {String(
+                            loc.formatString(loc.cypherbox.usdt_sale.vault_payout_note, {
+                                wallet: wallet === 'cold' ? loc.cypherbox.usdt_sale.wallet_cold : loc.cypherbox.usdt_sale.wallet_hot,
+                            }),
+                        )}
+                    </Text>
+                )}
 
                 {!buying && (
                     <View style={review.section}>
