@@ -8,6 +8,7 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton, UsdtSuccess } from "@Cypher/components";
 import { Bitcoin, Check, Electricity } from "@Cypher/assets/images";
 import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
+import { tryClaimArkLightningReceives } from "@Cypher/services/ark";
 import { getChainSwapProvider } from "@Cypher/services/chainSwap";
 import {
     ONCHAIN_CONFIRM_NOTE,
@@ -29,6 +30,15 @@ import styles from "./styles";
  * only be refused again.
  */
 const RETRY_NOW = new Set(['retry', 'requote']);
+
+/**
+ * How often to ask the Ark server for a Lightning payment while Flashnet is
+ * paying into the Bark Vault. The Home sync asks every half minute, which is
+ * about as long as the server holds an incoming payment for the vault to
+ * claim, so on its own it can miss one. One cheap call, and a no-op when
+ * nothing is pending.
+ */
+const BARK_CLAIM_POLL_MS = 5_000;
 
 function StepRow({ step }: { step: SwapStep }) {
     const dotStyle =
@@ -73,6 +83,15 @@ export default function UsdtSwapProgress() {
         return () => subscription.remove();
     }, [resume]);
 
+    const payingIntoBark = record?.phase === 'following' && record.request.payout === 'ark';
+    useEffect(() => {
+        if (!payingIntoBark) return;
+        const timer = setInterval(() => {
+            void tryClaimArkLightningReceives();
+        }, BARK_CLAIM_POLL_MS);
+        return () => clearInterval(timer);
+    }, [payingIntoBark]);
+
     const goHome = () => dispatchReset('HomeScreen');
 
     const onDone = () => {
@@ -82,7 +101,7 @@ export default function UsdtSwapProgress() {
 
     const onTryAgain = () => {
         if (!record) return;
-        const { usdtAmount, destination } = record.request;
+        const { usdtAmount, destination, payout } = record.request;
         const sale = record.sale;
         if (!usdtSwapRunner.dismiss()) return;
         if (sale) {
@@ -97,7 +116,7 @@ export default function UsdtSwapProgress() {
             });
             return;
         }
-        resetAndNavigate('HomeScreen', 'UsdtSwapConfirm', { amount: usdtAmount, destination });
+        resetAndNavigate('HomeScreen', 'UsdtSwapConfirm', { amount: usdtAmount, destination, payoutWallet: payout });
     };
 
     const onStopFollowing = () => {

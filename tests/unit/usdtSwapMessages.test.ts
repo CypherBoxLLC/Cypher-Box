@@ -187,6 +187,25 @@ describe('describeUsdtSwap', () => {
         expect(describeUsdtSwap(record({ phase: 'finished' }, 'settled')).steps?.every(s => s.state === 'done')).toBe(true);
     });
 
+    it('tells a buyer paying into the Bark Vault to keep the app open, the whole way through', () => {
+        const intoBark = (status: ChainSwapStatus, over: Partial<UsdtSwapRecord> = {}) =>
+            describeUsdtSwap(
+                record({ request: { usdtAmount: '150', destination: 'lnbc1...', payout: 'ark' }, ...over }, status),
+            );
+        for (const status of ['awaiting_deposit', 'confirming', 'processing', 'settling'] as const) {
+            expect(intoBark(status).notice).toContain('Keep the app open');
+        }
+        // Said alongside a progress notice, not instead of it.
+        const slow = intoBark('processing', { stall: 'slow' });
+        expect(slow.notice).toContain('taking longer than usual');
+        expect(slow.notice).toContain('Keep the app open');
+        // Other payouts, and a pasted destination, say nothing of the kind.
+        expect(describeUsdtSwap(record({}, 'settling')).notice).toBeUndefined();
+        expect(
+            describeUsdtSwap(record({ request: { usdtAmount: '150', destination: 'x', payout: 'strike' } }, 'settling')).notice,
+        ).toBeUndefined();
+    });
+
     it('reassures on a slow swap and escalates a stalled one to support', () => {
         const slow = describeUsdtSwap(record({ stall: 'slow' }, 'processing'));
         expect(slow).toMatchObject({ tone: 'working', showSupport: false });

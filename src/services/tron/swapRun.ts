@@ -100,6 +100,9 @@ export type UsdtSaleDetails = {
     readonly sendId: string | null;
 };
 
+/** The wallet of this app the user picked to receive the bitcoin from a swap. */
+export type UsdtSwapPayout = 'ark' | 'coinos' | 'strike' | 'hot' | 'cold';
+
 export type UsdtSwapRecord = {
     /** The quote's id, which names the swap for its whole life. */
     readonly id: string;
@@ -112,6 +115,12 @@ export type UsdtSwapRecord = {
         readonly usdtAmount: string;
         /** The destination as they entered it, before classification. */
         readonly destination: string;
+        /**
+         * The wallet of this app the destination came from, when the user
+         * picked one rather than pasting. The screens read it to say what
+         * that wallet needs of them while the bitcoin is on its way.
+         */
+        readonly payout?: UsdtSwapPayout;
     };
     /** What the confirmed quote said. Amounts are decimal strings. */
     readonly quote: {

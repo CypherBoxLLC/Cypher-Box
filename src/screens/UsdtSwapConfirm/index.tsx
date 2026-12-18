@@ -1,6 +1,7 @@
 import React from "react";
 
 import type { SwapDirection } from "@Cypher/services/tron/swapConvert";
+import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 
 import ArkSaleConfirm from "./ArkSaleConfirm";
 import QuoteConfirm from "./QuoteConfirm";
@@ -20,6 +21,8 @@ interface Props {
             /* From the amount and destination screens: a pasted destination. */
             amount?: string;
             destination?: string;
+            /* From SwapReview, buying: the wallet the destination came from. */
+            payoutWallet?: UsdtSwapPayout;
         };
     };
 }
@@ -76,5 +79,5 @@ export default function UsdtSwapConfirm({ route }: Props) {
         );
     }
 
-    return <QuoteConfirm amount={params.amount ?? ''} destinationRaw={params.destination ?? ''} />;
+    return <QuoteConfirm amount={params.amount ?? ''} destinationRaw={params.destination ?? ''} payout={params.payoutWallet} />;
 }

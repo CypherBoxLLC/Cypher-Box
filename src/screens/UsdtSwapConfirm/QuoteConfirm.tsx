@@ -18,6 +18,7 @@ import {
 } from "@Cypher/services/tron/swapDestination";
 import { describeNotReady, describeQuoteError, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
 import useAuthStore from "@Cypher/stores/authStore";
+import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
@@ -40,6 +41,8 @@ type Props = {
     readonly amount: string;
     /** The destination exactly as it was pasted, scanned or typed. */
     readonly destinationRaw: string;
+    /** The wallet of this app the destination came from, when one was picked. */
+    readonly payout?: UsdtSwapPayout;
 };
 
 const toSats = (btc: string) => new BigNumber(btc).shiftedBy(8).integerValue(BigNumber.ROUND_DOWN).toFixed(0);
@@ -132,7 +135,7 @@ function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destination
  * synchronous latch stops a second tap starting a second payment before the
  * first one's state has rendered.
  */
-export default function QuoteConfirm({ amount, destinationRaw }: Props) {
+export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) {
     const navigation = useNavigation<any>();
     const { walletID } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
@@ -262,7 +265,7 @@ export default function QuoteConfirm({ amount, destinationRaw }: Props) {
                     prepared: quote.prepared,
                     account,
                     sign,
-                    request: { usdtAmount: amount, destination: destinationRaw },
+                    request: { usdtAmount: amount, destination: destinationRaw, ...(payout ? { payout } : {}) },
                 });
             }
             // Either way there is now a swap under way, and that is what to show.

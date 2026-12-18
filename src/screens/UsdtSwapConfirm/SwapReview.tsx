@@ -300,7 +300,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             // prices the swap and is the only path that books and pays. Pushed
             // rather than navigated, so this screen's own params are not
             // rewritten underneath it.
-            navigation.push('UsdtSwapConfirm', { amount: sendAmount, destination });
+            navigation.push('UsdtSwapConfirm', { amount: sendAmount, destination, payoutWallet: wallet });
         } catch (error) {
             setProblem(
                 error instanceof Error && error.message
@@ -382,6 +382,9 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 )}
                 {buying && wallet === 'strike' && available.includes('strike') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_payout_note}</Text>
+                )}
+                {buying && wallet === 'ark' && available.includes('ark') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.bark_payout_note}</Text>
                 )}
 
                 {!buying && (

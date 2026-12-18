@@ -3035,6 +3035,8 @@
       "wallet_bark": "خزنة Bark",
       "wallet_strike": "حساب Strike",
       "strike_payout_note": "يدفع Flashnet البيتكوين إلى حساب Strike الخاص بك عبر Lightning بعد وصول USDT. الفاتورة التي يدفعها تبقى صالحة لمدة ساعة.",
+      "bark_payout_note": "يدفع Flashnet البيتكوين إلى خزنة Bark الخاصة بك عبر Lightning بعد وصول USDT، وهذا يأخذ بضع دقائق. أبقِ التطبيق مفتوحًا حتى ذلك الحين: الخزنة تستقبل الدفعة فقط والتطبيق مفتوح.",
+      "bark_keep_open_notice": "أبقِ التطبيق مفتوحًا حتى يصل البيتكوين. خزنة Bark تستقبل دفعة Lightning فقط والتطبيق مفتوح.",
       "strike_rail_note": "Strike تدفع هذا المبلغ عبر البرق. يتم خلال ثوانٍ، وتضيف Strike رسوم التوجيه فوق المبلغ.",
       "from_strike": "من حساب Strike الخاص بك",
       "strike_fee_reserve": "محجوز لرسوم Strike",

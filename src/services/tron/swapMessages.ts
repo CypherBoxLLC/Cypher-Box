@@ -218,13 +218,19 @@ function finished(record: UsdtSwapRecord, onchain: boolean): UsdtSwapView {
 
 function following(record: UsdtSwapRecord, usdt: string, onchain: boolean): UsdtSwapView {
     const stalled = record.stall === 'stalled';
-    const notice = record.followError
+    const progress = record.followError
         ? record.followError
         : stalled
           ? `This swap has not moved for a while. It can still finish, but ${SUPPORT_LINE}.`
           : record.stall === 'slow'
             ? 'This is taking longer than usual. It can still finish, and there is nothing to do yet.'
             : undefined;
+    // A Bark Vault takes a Lightning payment in only while the app is open
+    // to ask the Ark server for it, and Flashnet pays minutes after the
+    // deposit, when the user may have left. Said the whole way through, so
+    // they know before the payout rather than after it fails.
+    const keepOpen = record.request.payout === 'ark' ? loc.cypherbox.usdt_sale.bark_keep_open_notice : undefined;
+    const notice = progress && keepOpen ? `${progress} ${keepOpen}` : progress ?? keepOpen;
     const working = (title: string, detail: string, done: number): UsdtSwapView => ({
         title,
         detail,
