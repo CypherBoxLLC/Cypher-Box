@@ -44,7 +44,8 @@ export type UsdtSwapLogEntry = {
      * `settleTxId` the Tron transfer that delivered the USDT.
      */
     readonly sale?: {
-        readonly source: 'ark';
+        /** The wallet the bitcoin left: the Bark Vault or a Strike account. */
+        readonly source: 'ark' | 'strike';
         readonly btcAmount: string;
         readonly settleTxId?: string;
     };

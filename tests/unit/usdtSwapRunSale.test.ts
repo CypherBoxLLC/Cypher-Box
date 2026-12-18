@@ -113,6 +113,7 @@ function scriptedDeps(over: Partial<UsdtSwapRunnerDeps> = {}): jest.Mocked<UsdtS
         follow: jest.fn(),
         settleTransfer: jest.fn(),
         payArkSale: jest.fn(),
+        payStrikeSale: jest.fn(),
         readOrder: jest.fn(),
         now: jest.fn(() => (clock += 1000)),
         ...over,
@@ -248,6 +249,86 @@ describe('starting a sale', () => {
         expect(record.sendError!.message).toMatch(/in flight/);
         expect(runner.canStart()).toBe(false);
         expect(runner.dismiss()).toBe(false);
+    });
+});
+
+describe('starting a sale from Strike', () => {
+    const strikePrepared: PreparedBitcoinSale = {
+        ...prepared,
+        deposit: LIGHTNING_BTC_DEPOSIT,
+        depositAddress: 'lnbc200u1strikeinvoice',
+        order: { ...order, depositAsset: LIGHTNING_BTC_DEPOSIT, depositAddress: 'lnbc200u1strikeinvoice' },
+    };
+    const strikeStart = (over: Partial<UsdtSaleStart> = {}): UsdtSaleStart =>
+        startInput({ source: 'strike', prepared: strikePrepared, feeSats: null, ...over });
+
+    it('records a Strike sale over Lightning and pays it through the Strike rail, not the Ark send', async () => {
+        const store = memoryStore();
+        const follow = deferred<ChainSwapPollResult>();
+        const deps = scriptedDeps({
+            payStrikeSale: jest.fn().mockResolvedValue({ id: 'strike-payment-1', feeSats: null }),
+            follow: jest.fn(() => follow.promise),
+        });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(strikeStart());
+        expect(store.get()!.sale).toEqual({
+            source: 'strike',
+            rail: 'lightning',
+            depositSats: 20000,
+            amountBtc: '0.0002',
+            feeSats: null,
+            sendId: null,
+        });
+        await flush();
+        expect(deps.payStrikeSale).toHaveBeenCalledWith(strikePrepared);
+        expect(deps.payArkSale).not.toHaveBeenCalled();
+        const record = store.get()!;
+        expect(record.phase).toBe('following');
+        expect(record.sale!.sendId).toBe('strike-payment-1');
+        expect(record.order.depositTxId).toBe('strike-payment-1');
+    });
+
+    it('shows a Strike refusal as not sent, with its message, and reopens the runner', async () => {
+        const store = memoryStore();
+        const deps = scriptedDeps({ payStrikeSale: jest.fn().mockRejectedValue(new Error('Strike payment failed')) });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(strikeStart());
+        await flush();
+        const record = store.get()!;
+        expect(record.phase).toBe('not_sent');
+        expect(record.sendError).toEqual({ code: 'STRIKE_SEND_FAILED', message: 'Strike payment failed', remedy: 'retry' });
+        expect(runner.canStart()).toBe(true);
+    });
+
+    it('keeps a payment Strike took but could not confirm as unconfirmed, closed to new swaps', async () => {
+        const store = memoryStore();
+        const pending = Object.assign(new Error('Strike payment abcd1234 is still settling.'), { name: 'PaymentPendingError' });
+        const deps = scriptedDeps({ payStrikeSale: jest.fn().mockRejectedValue(pending) });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(strikeStart());
+        await flush();
+        const record = store.get()!;
+        expect(record.phase).toBe('unconfirmed');
+        expect(record.sendError!.code).toBe('STRIKE_SEND_UNKNOWN');
+        expect(record.sendError!.remedy).toBe('check_status');
+        expect(runner.canStart()).toBe(false);
+    });
+
+    it('names the Strike account, not the vault, when Flashnet saw nothing after a restart', async () => {
+        const store = memoryStore(
+            followingSale({
+                phase: 'sending',
+                sale: { source: 'strike', rail: 'lightning', depositSats: 20000, amountBtc: '0.0002', feeSats: null, sendId: null },
+            }),
+        );
+        const deps = scriptedDeps({
+            readOrder: jest.fn().mockResolvedValue({ order, stall: 'none' }),
+            now: jest.fn(() => T0 + 120_000 + SALE_NOT_SEEN_GRACE_MS + 1),
+        });
+        createUsdtSwapRunner(store, deps).resume();
+        await flush();
+        expect(store.get()!.phase).toBe('not_sent');
+        expect(store.get()!.sendError!.message).toMatch(/Strike account/);
     });
 });
 

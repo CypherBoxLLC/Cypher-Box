@@ -284,6 +284,12 @@ function following(record: UsdtSwapRecord, usdt: string, onchain: boolean): Usdt
 /** Whether the record sells bitcoin for USDT rather than depositing USDT. */
 export const isSaleRecord = (record: UsdtSwapRecord): boolean => !!record.sale;
 
+/** The wallet a sale pays from, as the screens name it: "Bark Vault" or "Strike account". */
+export function saleSourceName(source: 'ark' | 'strike' | undefined): string {
+    const t = loc.cypherbox.usdt_sale;
+    return source === 'strike' ? t.wallet_strike : t.wallet_bark;
+}
+
 /** The USDT a sale delivers: Flashnet's figure once it has one, the quote's until then. */
 export function saleUsdt(record: UsdtSwapRecord): string {
     return formatUsdtAmount(record.order.settleAmount ?? record.quote.settleAmount);
@@ -291,9 +297,9 @@ export function saleUsdt(record: UsdtSwapRecord): string {
 
 const fmt = (text: string, values: Record<string, string | number>): string => String(loc.formatString(text, values));
 
-function saleSteps(done: number): SwapStep[] {
+function saleSteps(done: number, wallet: string): SwapStep[] {
     const t = loc.cypherbox.usdt_sale;
-    return [t.step_sent, t.step_received, t.step_swapped, t.step_delivered].map((label, i) => ({
+    return [fmt(t.step_sent, { wallet }), t.step_received, t.step_swapped, t.step_delivered].map((label, i) => ({
         label,
         state: i < done ? 'done' : i === done ? 'active' : 'pending',
     }));
@@ -301,9 +307,10 @@ function saleSteps(done: number): SwapStep[] {
 
 function saleFinished(record: UsdtSwapRecord): UsdtSwapView {
     const t = loc.cypherbox.usdt_sale;
+    const wallet = saleSourceName(record.sale?.source);
     const done = (title: string, detail: string): UsdtSwapView => ({
         title,
-        detail,
+        detail: fmt(detail, { wallet }),
         tone: 'problem',
         steps: null,
         showSupport: true,
@@ -315,7 +322,7 @@ function saleFinished(record: UsdtSwapRecord): UsdtSwapView {
                 title: t.complete_title,
                 detail: fmt(t.complete_detail, { usdt: saleUsdt(record), to: shortDestination(record.order.settleAddress) }),
                 tone: 'success',
-                steps: saleSteps(4),
+                steps: saleSteps(4, wallet),
                 showSupport: false,
                 busy: false,
             };
@@ -337,6 +344,7 @@ function saleFinished(record: UsdtSwapRecord): UsdtSwapView {
  */
 function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
     const t = loc.cypherbox.usdt_sale;
+    const wallet = saleSourceName(record.sale?.source);
     const sats = formatSats(record.sale?.depositSats ?? 0);
     const onchain = record.sale?.rail !== 'lightning';
     const status = record.order.status;
@@ -356,7 +364,7 @@ function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
         detail,
         ...(notice ? { notice } : {}),
         tone: stalled ? 'problem' : 'working',
-        steps: saleSteps(done),
+        steps: saleSteps(done, wallet),
         showSupport: stalled,
         busy: true,
     });
@@ -370,10 +378,10 @@ function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
         case 'held':
             return {
                 title: t.held_title,
-                detail: t.held_detail,
+                detail: fmt(t.held_detail, { wallet }),
                 ...(record.followError ? { notice: record.followError } : {}),
                 tone: 'problem',
-                steps: saleSteps(2),
+                steps: saleSteps(2, wallet),
                 showSupport: true,
                 busy: true,
             };
@@ -382,7 +390,7 @@ function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
         case 'refunding':
             return {
                 title: t.refunding_title,
-                detail: t.refunding_detail,
+                detail: fmt(t.refunding_detail, { wallet }),
                 ...(notice ? { notice } : {}),
                 tone: 'problem',
                 steps: null,
@@ -396,6 +404,7 @@ function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
 
 function describeSale(record: UsdtSwapRecord): UsdtSwapView {
     const t = loc.cypherbox.usdt_sale;
+    const wallet = saleSourceName(record.sale?.source);
     const sats = formatSats(record.sale?.depositSats ?? 0);
     const problem = (title: string, detail: string, showSupport = true): UsdtSwapView => ({
         title,
@@ -408,26 +417,26 @@ function describeSale(record: UsdtSwapRecord): UsdtSwapView {
     switch (record.phase) {
         case 'sending':
             return {
-                title: t.sending_title,
-                detail: fmt(t.sending_detail, { sats }),
+                title: fmt(t.sending_title, { wallet }),
+                detail: fmt(t.sending_detail, { sats, wallet }),
                 tone: 'working',
-                steps: saleSteps(0),
+                steps: saleSteps(0, wallet),
                 showSupport: false,
                 busy: true,
             };
         case 'checking':
             return {
                 title: t.checking_title,
-                detail: t.checking_detail,
+                detail: fmt(t.checking_detail, { wallet }),
                 tone: 'working',
-                steps: saleSteps(0),
+                steps: saleSteps(0, wallet),
                 showSupport: false,
                 busy: true,
             };
         case 'unconfirmed':
-            return problem(t.unconfirmed_title, record.sendError?.message ?? t.unconfirmed_detail);
+            return problem(t.unconfirmed_title, record.sendError?.message ?? fmt(t.unconfirmed_detail, { wallet }));
         case 'not_sent':
-            return problem(t.not_sent_title, record.sendError?.message ?? t.not_sent_detail, false);
+            return problem(t.not_sent_title, record.sendError?.message ?? fmt(t.not_sent_detail, { wallet }), false);
         case 'following':
             return saleFollowing(record);
         case 'finished':

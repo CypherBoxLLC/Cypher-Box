@@ -16,6 +16,7 @@ import {
     shortId,
 } from "@Cypher/services/tron/history";
 import { satsFromBitcoin } from "@Cypher/services/tron/swapConvert";
+import { saleSourceName } from "@Cypher/services/tron/swapMessages";
 import useAuthStore from "@Cypher/stores/authStore";
 import useUsdtHistoryStore from "@Cypher/stores/usdtHistoryStore";
 import useUsdtSwapStore from "@Cypher/stores/usdtSwapStore";
@@ -60,15 +61,15 @@ function detailOf(entry: UsdtHistoryEntry): string {
             switch (entry.status) {
                 case 'pending':
                     return entry.sale
-                        ? `Your Bark Vault paid ${satsFromBitcoin(entry.sale.btcAmount)} sats. Waiting for Flashnet to deliver the USDT. Tap to follow it.`
+                        ? `Your ${saleSourceName(entry.sale.source)} paid ${satsFromBitcoin(entry.sale.btcAmount)} sats. Waiting for Flashnet to deliver the USDT. Tap to follow it.`
                         : 'Waiting for Flashnet. Tap to follow it.';
                 case 'settled':
                     return entry.sale
-                        ? `${formatUsdtExact(entry.amount)} USDT for ${entry.sale.btcAmount} BTC from your Bark Vault`
+                        ? `${formatUsdtExact(entry.amount)} USDT for ${entry.sale.btcAmount} BTC from your ${saleSourceName(entry.sale.source)}`
                         : `${formatUsdtExact(entry.amount)} USDT to ${shortId(entry.settleAddress)}`;
                 case 'refunded':
                     return entry.sale
-                        ? 'Bitcoin returned to your Bark Vault, less fees already paid'
+                        ? `Bitcoin returned to your ${saleSourceName(entry.sale.source)}, less fees already paid`
                         : 'Returned to your wallet, less fees already paid';
                 case 'expired':
                     return 'Did not complete in time';

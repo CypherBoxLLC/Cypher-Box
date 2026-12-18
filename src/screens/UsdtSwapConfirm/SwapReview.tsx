@@ -35,6 +35,7 @@ import { colors } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import loc from "../../../loc";
 import { invoiceForSwapPayout, isLightningPayoutWallet } from "./lightningPayout";
+import { strikeBitcoinSats } from "./strikeBalance";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
 import WalletPicker, { WALLET_LABEL, type SwapWallet, useAvailableSwapWallets } from "./WalletPicker";
 import styles, { review } from "./styles";
@@ -88,10 +89,12 @@ function Amount({ label, value, unit, sub }: { label: string; value: string; uni
  * rather than pretending to start a swap.
  */
 export default function SwapReview({ direction, sendAmount, receiveAmount, rate }: Props) {
-    const { walletID, coldStorageWalletID, isArkAuth, arkBalance, arkBalanceDetail, strikeMe, user } = useAuthStore();
+    const { walletID, coldStorageWalletID, isArkAuth, arkBalance, arkBalanceDetail, strikeMe, strikeUser, user } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
-    const offered = useAvailableSwapWallets();
+    const wallets_ = useAvailableSwapWallets();
     const buying = isBuyingBitcoin(direction);
+    // Strike pays a sale over Lightning; receiving into it comes separately.
+    const offered = useMemo(() => (buying ? wallets_.filter((w) => w !== 'strike') : wallets_), [buying, wallets_]);
 
     // Selling, only a wallet that holds the bitcoin can pay, and only one that
     // holds more than the amount, since every source pays its fee on top.
@@ -109,12 +112,15 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 const spendable = isArkAuth && FEATURE_ARK_ENABLED ? arkBalanceDetail?.spendableSats ?? arkBalance : 0;
                 return { source, spendableSats: Number(spendable) || 0 };
             }
+            if (source === 'strike') {
+                return { source, spendableSats: strikeBitcoinSats(strikeUser) };
+            }
             const vault = findVaultWallet(source, wallets || [], ids);
             const balance = typeof vault?.getBalance === 'function' ? Number(vault.getBalance()) : 0;
             return { source, spendableSats: Number.isFinite(balance) ? balance : 0 };
         });
         return eligibleSaleSources(balances, sats);
-    }, [buying, offered, saleCandidates, sendAmount, walletID, coldStorageWalletID, wallets, isArkAuth, arkBalance, arkBalanceDetail]);
+    }, [buying, offered, saleCandidates, sendAmount, walletID, coldStorageWalletID, wallets, isArkAuth, arkBalance, arkBalanceDetail, strikeUser]);
     const hiddenForBalance = !buying && available.length < saleCandidates.length;
 
     const navigation = useNavigation<any>();
@@ -198,16 +204,16 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     const onContinue = async () => {
         if (!wallet || askingRef.current) return;
         if (!buying) {
-            if (wallet === 'ark') {
-                // The Bark Vault's quote and its payment are one screen, as
-                // QuoteConfirm is for a deposit: it books the quote, prices the
-                // Ark send and pays on one tap. Pushed, so this screen's own
-                // params are not rewritten underneath it.
+            if (wallet === 'ark' || wallet === 'strike') {
+                // The Bark Vault's and Strike's quote and payment are one
+                // screen each, as QuoteConfirm is for a deposit: it books the
+                // quote, prices the send and pays on one tap. Pushed, so this
+                // screen's own params are not rewritten underneath it.
                 if (!account) {
                     setProblem(loc.cypherbox.usdt_sale.no_tron_address);
                     return;
                 }
-                navigation.push('UsdtSwapConfirm', { direction, sendAmount, receiveAmount, rate, saleSource: 'ark' });
+                navigation.push('UsdtSwapConfirm', { direction, sendAmount, receiveAmount, rate, saleSource: wallet });
                 return;
             }
             // The on-chain vaults sell through their own send. A refund goes
@@ -370,6 +376,9 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                             ? loc.cypherbox.usdt_sale.ark_rail_lightning_note
                             : loc.cypherbox.usdt_sale.ark_rail_onchain_note}
                     </Text>
+                )}
+                {!buying && wallet === 'strike' && available.includes('strike') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_rail_note}</Text>
                 )}
 
                 {!buying && (

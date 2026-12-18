@@ -442,7 +442,9 @@ export default function ArkSaleConfirm({ sendAmount, receiveAmount }: Props) {
                                 : t.expired}
                         </Text>
                         {rail === 'onchain' && <Text style={styles.rowNote}>{t.late_onchain_note}</Text>}
-                        {rail === 'lightning' && <Text style={styles.rowNote}>{t.lightning_expiry_note}</Text>}
+                        {rail === 'lightning' && (
+                            <Text style={styles.rowNote}>{fmt(t.lightning_expiry_note, { wallet: t.wallet_bark })}</Text>
+                        )}
                         {ready.refundTarget && (
                             <Text style={styles.rowNote}>{fmt(t.refund_quoted_with, { target: ready.refundTarget })}</Text>
                         )}
@@ -451,7 +453,7 @@ export default function ArkSaleConfirm({ sendAmount, receiveAmount }: Props) {
             </ScrollView>
 
             <View style={styles.footer}>
-                {ready && <Text style={styles.caution}>{t.caution}</Text>}
+                {ready && <Text style={styles.caution}>{fmt(t.caution, { wallet: t.wallet_bark })}</Text>}
                 {ready && targetChanged && (
                     <GradientButton
                         style={styles.button}

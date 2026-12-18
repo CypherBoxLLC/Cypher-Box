@@ -74,6 +74,17 @@ describe('describeUsdtSwap for a sale', () => {
         expect(view.busy).toBe(true);
     });
 
+    it('names a Strike account instead of the vault when Strike paid', () => {
+        const strike = sale({ phase: 'sending', sale: { ...sale().sale!, source: 'strike', rail: 'lightning', feeSats: null } });
+        const view = describeUsdtSwap(strike);
+        expect(view.title).toBe('Paying from your Strike account');
+        expect(view.detail).toMatch(/Strike account/);
+        expect(view.steps![0].label).toBe('Bitcoin sent from Strike account');
+        const refunded = describeUsdtSwap(sale({ phase: 'finished', sale: strike.sale }, { status: 'refunded' }));
+        expect(refunded.detail).toMatch(/returned the bitcoin to your Strike account/);
+        expect(refunded.detail).not.toMatch(/Bark/);
+    });
+
     it('waits for Flashnet in on-chain terms, and in Lightning terms over Lightning', () => {
         expect(describeUsdtSwap(sale()).detail).toMatch(/bitcoin network/);
         const lightning = sale({ sale: { ...sale().sale!, rail: 'lightning' } });

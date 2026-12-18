@@ -26,7 +26,14 @@ import { isTerminal, requireChainSwapProvider } from '../chainSwap';
 import { isArkSendIndeterminate } from '../ark/indeterminate';
 import type { ArkSendResult } from '../ark/send';
 import type { PreparedBitcoinSale } from './sellConversion';
-import { type ArkDepositRail, payBitcoinSaleFromArk, railOfSale } from './sellSource';
+import {
+    type ArkDepositRail,
+    type RunnerSaleSource,
+    isSalePaymentPending,
+    payBitcoinSaleFromArk,
+    payBitcoinSaleFromStrike,
+    railOfSale,
+} from './sellSource';
 import {
     type FollowUsdtConversionOptions,
     type PreparedUsdtConversion,
@@ -75,7 +82,8 @@ export type UsdtSwapTransfer = { readonly txID: string; readonly expirationMs: n
  * USDT, the reverse of a deposit.
  */
 export type UsdtSaleDetails = {
-    readonly source: 'ark';
+    /** The wallet that pays: the Bark Vault through the Ark send, or a Strike account through its Lightning rail. */
+    readonly source: RunnerSaleSource;
     /** How the Bark Vault paid: a BOLT11 invoice, or a bitcoin address. */
     readonly rail: ArkDepositRail;
     /** Exactly what Flashnet was to receive, in sats. */
@@ -140,6 +148,8 @@ export type UsdtSwapRunnerDeps = {
     readonly settleTransfer: (txID: string, expirationMs: number) => Promise<UsdtTransferFate>;
     /** Pay a sale's deposit from the Bark Vault. */
     readonly payArkSale: (prepared: PreparedBitcoinSale) => Promise<ArkSendResult>;
+    /** Pay a sale's deposit, a Lightning invoice, from the Strike account. */
+    readonly payStrikeSale: (prepared: PreparedBitcoinSale) => Promise<{ id: string; feeSats: number | null }>;
     /** Read an order once, to learn whether Flashnet has seen a deposit. */
     readonly readOrder: (order: ChainSwapOrder) => Promise<ChainSwapPollResult>;
     readonly now: () => number;
@@ -150,6 +160,7 @@ const DEFAULT_DEPS: UsdtSwapRunnerDeps = {
     follow: (order, options) => followUsdtConversion(order, options),
     settleTransfer: (txID, expirationMs) => awaitUsdtTransferOutcome(txID, expirationMs),
     payArkSale: prepared => payBitcoinSaleFromArk(prepared),
+    payStrikeSale: prepared => payBitcoinSaleFromStrike(prepared),
     readOrder: order => requireChainSwapProvider('flashnet').pollShift(order),
     now: () => Date.now(),
 };
@@ -175,7 +186,9 @@ export type UsdtSwapStart = {
 
 export type UsdtSaleStart = {
     readonly prepared: PreparedBitcoinSale;
-    /** What the Bark Vault said the send would cost, for the record. */
+    /** Which wallet pays. The Bark Vault when not said, as the first sales were. */
+    readonly source?: RunnerSaleSource;
+    /** What the wallet said the send would cost, for the record; null when it only says so once paid. */
     readonly feeSats: number | null;
     readonly request: UsdtSwapRecord['request'];
 };
@@ -190,8 +203,9 @@ export type UsdtSwapRunner = {
      */
     start(input: UsdtSwapStart): void;
     /**
-     * The same for a sale of bitcoin from the Bark Vault: record it, pay the
-     * quote's deposit through the Ark send, then follow the order.
+     * The same for a sale of bitcoin from the Bark Vault or a Strike account:
+     * record it, pay the quote's deposit through that wallet, then follow the
+     * order.
      */
     startSale(input: UsdtSaleStart): void;
     /** Carry on with the recorded swap: settle an interrupted send, or follow the order. */
@@ -206,11 +220,16 @@ export type UsdtSwapRunner = {
 
 const NOTHING_MOVED = 'The deposit did not go out, so no USDT moved.';
 
-const SALE_UNCONFIRMED =
-    'Could not confirm whether your Bark Vault paid this swap. It may have, so do not sell this bitcoin again until this is settled. Check again once you are online.';
+/** The wallet a sale pays from, as its messages name it. */
+const saleWallet = (source: RunnerSaleSource): string => (source === 'strike' ? 'Strike account' : 'Bark Vault');
 
-const SALE_NOT_SEEN =
-    'Flashnet did not receive bitcoin for this swap while the quote held. If your Bark Vault balance went down, the swap may still complete at Flashnet later: keep the reference.';
+const unknownCode = (source: RunnerSaleSource): string => (source === 'strike' ? 'STRIKE_SEND_UNKNOWN' : 'ARK_SEND_UNKNOWN');
+
+const saleUnconfirmed = (source: RunnerSaleSource): string =>
+    `Could not confirm whether your ${saleWallet(source)} paid this swap. It may have, so do not sell this bitcoin again until this is settled. Check again once you are online.`;
+
+const saleNotSeen = (source: RunnerSaleSource): string =>
+    `Flashnet did not receive bitcoin for this swap while the quote held. If your ${saleWallet(source)} balance went down, the swap may still complete at Flashnet later: keep the reference.`;
 
 const UNCONFIRMED =
     'Could not confirm whether your deposit went out. It may still land, so do not swap this USDT again until this is settled. Check again once you are online.';
@@ -293,13 +312,15 @@ export function createUsdtSwapRunner(
         return !sending && (!record || ENDED.includes(record.phase));
     };
 
-    /** Pay a sale from the Bark Vault. Its outcome is the Ark send's answer, not a chain read. */
+    /** Pay a sale from its wallet. Its outcome is the wallet's own answer, not a chain read. */
     async function sendSale(id: string, input: UsdtSaleStart): Promise<void> {
+        const source = input.source ?? 'ark';
         try {
-            const paid = await deps.payArkSale(input.prepared);
+            const paid =
+                source === 'strike' ? await deps.payStrikeSale(input.prepared) : await deps.payArkSale(input.prepared);
             const record = store.get();
             if (!record || record.id !== id || !record.sale) return;
-            // The Ark send returned, so the deposit is on its way. Flashnet
+            // The wallet's send returned, so the deposit is on its way. Flashnet
             // shows no order until it sees it, so the stall clock starts here,
             // keyed on the send's id as the deposit id (see pollShift).
             const sendId = paid.id || null;
@@ -315,30 +336,36 @@ export function createUsdtSwapRunner(
             });
         } catch (error) {
             const message = error instanceof Error && error.message ? error.message : '';
-            if (isArkSendIndeterminate(error)) {
-                // The payment may still be in flight. Nothing is offered that
-                // could pay twice until Flashnet, or the user, settles it.
+            if (isArkSendIndeterminate(error) || isSalePaymentPending(error)) {
+                // The payment may still be in flight: the Ark send could not
+                // tell, or Strike took it and cannot confirm it. Nothing is
+                // offered that could pay twice until Flashnet, or the user,
+                // settles it.
                 patch(id, {
                     phase: 'unconfirmed',
-                    sendError: { code: 'ARK_SEND_UNKNOWN', message: message || SALE_UNCONFIRMED, remedy: 'check_status' },
+                    sendError: { code: unknownCode(source), message: message || saleUnconfirmed(source), remedy: 'check_status' },
                 });
                 return;
             }
-            // The Ark send settled it: a refused or refunded payment, and the
-            // sats are in the vault. Its message says what happened.
+            // The wallet settled it: a refused or refunded payment, and the
+            // sats are still there. Its message says what happened.
             patch(id, {
                 phase: 'not_sent',
-                sendError: { code: 'ARK_SEND_FAILED', message: message || 'The Bark Vault did not pay. Nothing was sent.', remedy: 'retry' },
+                sendError: {
+                    code: source === 'strike' ? 'STRIKE_SEND_FAILED' : 'ARK_SEND_FAILED',
+                    message: message || `The ${saleWallet(source)} did not pay. Nothing was sent.`,
+                    remedy: 'retry',
+                },
             });
         }
     }
 
     /**
-     * Settle a sale interrupted before the Ark send answered.
+     * Settle a sale interrupted before the wallet's send answered.
      *
      * There is no chain to read as `check` does for a Tron transfer: an Ark
-     * payment's receipt is the send's own answer, which was lost with the
-     * process. Flashnet is the next best witness, since it reports an order
+     * or Strike payment's receipt is the send's own answer, which was lost
+     * with the process. Flashnet is the next best witness, since it reports an order
      * the moment it sees the deposit. Until it does, and the quote plus a
      * grace has lapsed, the outcome stays unconfirmed and no new swap starts.
      */
@@ -359,17 +386,20 @@ export function createUsdtSwapRunner(
                 return;
             }
             if (deps.now() > record.order.expiresAtMs + SALE_NOT_SEEN_GRACE_MS) {
-                patch(id, { phase: 'not_sent', sendError: { code: 'NOT_SEEN', message: SALE_NOT_SEEN, remedy: 'retry' } });
+                patch(id, {
+                    phase: 'not_sent',
+                    sendError: { code: 'NOT_SEEN', message: saleNotSeen(record.sale.source), remedy: 'retry' },
+                });
                 return;
             }
             patch(id, {
                 phase: 'unconfirmed',
-                sendError: { code: 'ARK_SEND_UNKNOWN', message: SALE_UNCONFIRMED, remedy: 'check_status' },
+                sendError: { code: unknownCode(record.sale.source), message: saleUnconfirmed(record.sale.source), remedy: 'check_status' },
             });
         } catch {
             patch(id, {
                 phase: 'unconfirmed',
-                sendError: { code: 'ARK_SEND_UNKNOWN', message: SALE_UNCONFIRMED, remedy: 'check_status' },
+                sendError: { code: unknownCode(record.sale.source), message: saleUnconfirmed(record.sale.source), remedy: 'check_status' },
             });
         }
     }
@@ -506,7 +536,7 @@ export function createUsdtSwapRunner(
                 transfers: [],
                 stall: 'none',
                 sale: {
-                    source: 'ark',
+                    source: input.source ?? 'ark',
                     rail: railOfSale(prepared),
                     depositSats: prepared.depositSats,
                     amountBtc: prepared.depositAmount,

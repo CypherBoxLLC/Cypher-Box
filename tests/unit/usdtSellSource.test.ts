@@ -40,12 +40,18 @@ import {
     checkSaleAmount,
     chooseArkDepositRail,
     classifyArkFeeFailure,
+    estimateStrikeSaleReserve,
+    isBitcoinSaleSource,
+    isSalePaymentPending,
+    payBitcoinSaleFromStrike,
+    strikeInvoiceForSale,
     depositAssetForSale,
     eligibleSaleSources,
     estimateArkSaleFee,
     payBitcoinSaleFromArk,
     railOfSale,
 } from '../../src/services/tron/sellSource';
+import { strikeBitcoinSats } from '../../src/screens/UsdtSwapConfirm/strikeBalance';
 
 jest.mock('../../src/api/flashnetAPIs', () => {
     const actual = jest.requireActual('../../src/api/flashnetAPIs');
@@ -397,6 +403,86 @@ describe('classifyArkFeeFailure', () => {
         expect(failure.kind).toBe('unknown');
         expect(failure.raw).toBe('something odd');
         expect(classifyArkFeeFailure(undefined, endpoints)).toEqual({ kind: 'unknown', detail: null, raw: '' });
+    });
+});
+
+describe('selling from a Strike account', () => {
+    const T0 = 1797000000000;
+    const lightningSale = {
+        deposit: LIGHTNING_BTC_DEPOSIT,
+        depositAddress: INVOICE_20000,
+        depositSats: 20000,
+        quote: { expiresAt: new Date(T0 + 120_000) } as any,
+    };
+
+    it('is a sale source, quoted on the Lightning route whatever rail is asked for', () => {
+        expect(isBitcoinSaleSource('strike')).toBe(true);
+        expect(depositAssetForSale('strike')).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(depositAssetForSale('strike', 'onchain')).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(eligibleSaleSources([{ source: 'strike', spendableSats: 20001 }], 20000)).toEqual(['strike']);
+    });
+
+    it('takes the quote invoice, and refuses a quote Strike cannot pay', () => {
+        expect(strikeInvoiceForSale(lightningSale)).toBe(INVOICE_20000);
+        expect(() => strikeInvoiceForSale({ deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: 'bc1qdeposit' })).toThrow(
+            /no Lightning invoice/,
+        );
+        expect(() => strikeInvoiceForSale({ deposit: LIGHTNING_BTC_DEPOSIT, depositAddress: 'bc1qdeposit' })).toThrow(
+            /no Lightning invoice/,
+        );
+    });
+
+    it("keeps back the rail's own headroom for the routing fee", async () => {
+        const feeReserve = jest.fn(async (sats: number) => Math.max(10, Math.ceil(sats * 0.01)));
+        await expect(estimateStrikeSaleReserve({ depositSats: 20000 }, { feeReserve })).resolves.toEqual({
+            reserveSats: 200,
+            grossAtMostSats: 20200,
+        });
+        await expect(estimateStrikeSaleReserve({ depositSats: 20000 }, { feeReserve: async () => -5 })).resolves.toEqual({
+            reserveSats: 0,
+            grossAtMostSats: 20000,
+        });
+    });
+
+    it('pays the invoice for exactly the deposit while the quote holds, and carries the fee when Strike names one', async () => {
+        const pay = jest.fn().mockResolvedValue({ id: 'strike-payment-1', feeSats: 12 });
+        const deps = { available: () => true, pay, now: () => T0 + 1000 };
+        await expect(payBitcoinSaleFromStrike(lightningSale, deps)).resolves.toEqual({ id: 'strike-payment-1', feeSats: 12 });
+        expect(pay).toHaveBeenCalledWith(INVOICE_20000, 20000);
+        const bare = { available: () => true, pay: jest.fn().mockResolvedValue({ id: 'p2' }), now: () => T0 };
+        await expect(payBitcoinSaleFromStrike(lightningSale, bare)).resolves.toEqual({ id: 'p2', feeSats: null });
+    });
+
+    it('refuses before asking Strike when it is not connected, the quote has expired, or the quote is on chain', async () => {
+        const pay = jest.fn();
+        await expect(
+            payBitcoinSaleFromStrike(lightningSale, { available: () => false, pay, now: () => T0 }),
+        ).rejects.toThrow(/not connected/);
+        await expect(
+            payBitcoinSaleFromStrike(lightningSale, { available: () => true, pay, now: () => T0 + 120_000 }),
+        ).rejects.toThrow(/expired/);
+        await expect(
+            payBitcoinSaleFromStrike(
+                { ...lightningSale, deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: 'bc1qdeposit' },
+                { available: () => true, pay, now: () => T0 },
+            ),
+        ).rejects.toThrow(/no Lightning invoice/);
+        expect(pay).not.toHaveBeenCalled();
+    });
+
+    it('tells a pending Strike payment apart from a failure by its error name', () => {
+        const pending = Object.assign(new Error('still settling'), { name: 'PaymentPendingError' });
+        expect(isSalePaymentPending(pending)).toBe(true);
+        expect(isSalePaymentPending(new Error('BALANCE_TOO_LOW'))).toBe(false);
+        expect(isSalePaymentPending(undefined)).toBe(false);
+    });
+
+    it('reads the bitcoin balance Strike reported, in whole sats, and nothing when there is none', () => {
+        expect(strikeBitcoinSats([{ currency: 'BTC', available: '0.00053032' }, { currency: 'USD', available: '10' }])).toBe(53032);
+        expect(strikeBitcoinSats([{ currency: 'USD', available: '10' }, { currency: 'BTC', available: 0.001 }])).toBe(100000);
+        expect(strikeBitcoinSats([{ currency: 'USD', available: '10' }])).toBe(0);
+        expect(strikeBitcoinSats(null)).toBe(0);
+        expect(strikeBitcoinSats([{ currency: 'BTC', available: 'nope' }])).toBe(0);
     });
 });
 
