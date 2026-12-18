@@ -3036,6 +3036,7 @@
       "too_small_lightning": "This amount is too small for a sale over Lightning right now. Enter a larger amount.",
       "wallet_bark": "Bark Vault",
       "wallet_strike": "Strike account",
+      "strike_payout_note": "Flashnet pays the bitcoin into your Strike account over Lightning once your USDT has landed. The invoice it pays lasts an hour.",
       "strike_rail_note": "Strike pays this over Lightning. It settles in seconds, and Strike adds its routing fee on top.",
       "from_strike": "From your Strike account",
       "strike_fee_reserve": "Kept back for Strike's fee",

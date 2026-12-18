@@ -91,8 +91,13 @@ const strikeProvider: LightningSwapProvider = {
                 // seconds, so 60s is fine and limits how long a stale
                 // invoice stays payable. But an Ark send takes MINUTES
                 // (HTLC build + ASP round-trip), so 60s expires before it
-                // can settle, give Ark-sourced swaps 10 minutes.
-                expiryInSeconds: sourceId === 'ark' ? 600 : 60,
+                // can settle, give Ark-sourced swaps 10 minutes. No paying
+                // rail named means an outside payer: a USDT swap's payout,
+                // which Flashnet pays only once the USDT deposit has
+                // confirmed on Tron, and whose quote step refuses any
+                // invoice with under ten minutes left. That one gets an
+                // hour, bolt11's own default.
+                expiryInSeconds: sourceId === 'ark' ? 600 : sourceId ? 60 : 3600,
             },
             targetCurrency,
         });

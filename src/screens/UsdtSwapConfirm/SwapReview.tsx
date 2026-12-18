@@ -94,7 +94,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     const wallets_ = useAvailableSwapWallets();
     const buying = isBuyingBitcoin(direction);
     // Strike pays a sale over Lightning; receiving into it comes separately.
-    const offered = useMemo(() => (buying ? wallets_.filter((w) => w !== 'strike') : wallets_), [buying, wallets_]);
+    const offered = wallets_;
 
     // Selling, only a wallet that holds the bitcoin can pay, and only one that
     // holds more than the amount, since every source pays its fee on top.
@@ -379,6 +379,9 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 )}
                 {!buying && wallet === 'strike' && available.includes('strike') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_rail_note}</Text>
+                )}
+                {buying && wallet === 'strike' && available.includes('strike') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_payout_note}</Text>
                 )}
 
                 {!buying && (

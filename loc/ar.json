@@ -3034,6 +3034,7 @@
       "too_small_lightning": "هذا المبلغ أصغر من أن يُباع عبر البرق الآن. أدخل مبلغًا أكبر.",
       "wallet_bark": "خزنة Bark",
       "wallet_strike": "حساب Strike",
+      "strike_payout_note": "يدفع Flashnet البيتكوين إلى حساب Strike الخاص بك عبر Lightning بعد وصول USDT. الفاتورة التي يدفعها تبقى صالحة لمدة ساعة.",
       "strike_rail_note": "Strike تدفع هذا المبلغ عبر البرق. يتم خلال ثوانٍ، وتضيف Strike رسوم التوجيه فوق المبلغ.",
       "from_strike": "من حساب Strike الخاص بك",
       "strike_fee_reserve": "محجوز لرسوم Strike",
