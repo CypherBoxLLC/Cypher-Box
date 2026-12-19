@@ -66,24 +66,33 @@ export async function resolveArkSeedForRestore(): Promise<ResolvedArkSeed> {
  * Whether the gated entry is gone for good, as opposed to declined or briefly
  * unreadable.
  *
- * Two ways it is lost, both of which leave the vault running on the background
+ * The ways it is lost, all of which leave the vault running on the background
  * copy alone:
  *   - the read resolves with nothing: iOS deleted the entry because the device
  *     passcode was turned off (even briefly), and turning it back on does not
  *     bring it back;
+ *   - Android can no longer decrypt it. Removing the screen lock deletes the
+ *     entry's key; react-native-keychain then makes a new key under the same
+ *     name on the next read, so the prompt appears and succeeds, and the
+ *     decrypt fails (IllegalBlockSizeException, or BadPaddingException on some
+ *     keystores) on that read and every later one. Setting a lock again does
+ *     not bring the old key back. Enrolling a new fingerprint does NOT do this:
+ *     the key accepts any unlock from the last few seconds, so it survives.
  *   - Android throws KeyPermanentlyInvalidatedException ("Key permanently
- *     invalidated", wrapped by react-native-keychain) once a new fingerprint
- *     is enrolled, and every later read fails the same way.
+ *     invalidated", wrapped by react-native-keychain): kept for keys that are
+ *     bound to the enrolled biometrics.
  *
  * Everything else is NOT lost: a cancelled or failed prompt (iOS -128 /
  * -25293, Android "code: N, msg: ..."), a read attempted while the app is in
- * the background, a one-off keystore fault. The entry may still be fine there,
+ * the background, any other keystore fault. The entry may still be fine there,
  * so it must not be touched.
  */
 export function arkPrimarySeedLost(resolved: ResolvedArkSeed): boolean {
     if (!resolved.recoveredFromBackup || !resolved.seed) return false;
     if (!resolved.primaryError) return true;
-    return /permanently invalidated|KeyPermanentlyInvalidated/i.test(resolved.primaryError.message ?? '');
+    return /permanently invalidated|KeyPermanentlyInvalidated|IllegalBlockSizeException|BadPaddingException/i.test(
+        resolved.primaryError.message ?? '',
+    );
 }
 
 /**

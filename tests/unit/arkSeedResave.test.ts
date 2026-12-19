@@ -1,7 +1,7 @@
 /**
  * When the gated Ark seed entry is gone for good (iOS deletes it when the
- * passcode is turned off; Android invalidates its key when a new fingerprint
- * is enrolled), the vault reopens from the background copy. The seed must then
+ * passcode is turned off; Android loses its key when the screen lock is
+ * removed), the vault reopens from the background copy. The seed must then
  * be saved back behind the gate, or Show seed phrase, export, Delete and
  * biometric recovery keep reporting no seed while the vault itself works.
  *
@@ -72,6 +72,9 @@ const IOS_BACKGROUND = () => nativeError('-25308', 'User interaction is not allo
 const ANDROID_CANCEL = () => nativeError('E_CRYPTO_FAILED', 'code: 13, msg: Cancel');
 const ANDROID_LOCKOUT = () => nativeError('E_CRYPTO_FAILED', 'code: 7, msg: Too many attempts. Try again later.');
 const ANDROID_INVALIDATED = () => nativeError('E_CRYPTO_FAILED', 'Wrapped error: Key permanently invalidated');
+// Screen lock removed and set again: the read prompts, succeeds, then cannot decrypt.
+const ANDROID_LOCK_REMOVED = () => nativeError('E_CRYPTO_FAILED', 'Wrapped error: javax.crypto.IllegalBlockSizeException');
+const ANDROID_LOCK_REMOVED_PADDING = () => nativeError('E_CRYPTO_FAILED', 'Wrapped error: javax.crypto.BadPaddingException');
 
 beforeEach(() => {
     jest.clearAllMocks();
@@ -89,8 +92,15 @@ describe('arkPrimarySeedLost', () => {
         expect(arkPrimarySeedLost(fromBackup())).toBe(true);
     });
 
-    it('is true when Android reports the key permanently invalidated (new fingerprint)', () => {
+    it('is true when Android reports the key permanently invalidated', () => {
         expect(arkPrimarySeedLost(fromBackup(ANDROID_INVALIDATED()))).toBe(true);
+    });
+
+    it.each([
+        ['IllegalBlockSizeException', ANDROID_LOCK_REMOVED],
+        ['BadPaddingException', ANDROID_LOCK_REMOVED_PADDING],
+    ])('is true when Android cannot decrypt the entry after the screen lock was removed (%s)', (_label, make) => {
+        expect(arkPrimarySeedLost(fromBackup(make()))).toBe(true);
     });
 
     it.each([
@@ -152,19 +162,24 @@ describe('restoreArkWalletFromDisk saves a lost seed back', () => {
         expect(save).toHaveBeenCalledWith(SEED);
     });
 
-    it('Android new fingerprint: reopens from the background copy and saves the seed back', async () => {
-        getGenericPassword.mockRejectedValue(ANDROID_INVALIDATED());
+    it.each([
+        ['Android screen lock removed', ANDROID_LOCK_REMOVED],
+        ['Android key permanently invalidated', ANDROID_INVALIDATED],
+    ])('%s: reopens from the background copy and saves the seed back', async (_label, make) => {
+        getGenericPassword.mockRejectedValue(make());
         readBg.mockResolvedValue(SEED);
 
         const result = await restoreArkWalletFromDisk();
 
         expect(result).toEqual({ restored: true });
+        expect(resetGenericPassword).toHaveBeenCalledWith({ service: ARK_SEED_KEYCHAIN_SERVICE });
         expect(save).toHaveBeenCalledWith(SEED);
     });
 
     it.each([
         ['iOS cancel', IOS_CANCEL],
         ['Android cancel', ANDROID_CANCEL],
+        ['Android lockout', ANDROID_LOCKOUT],
         ['an unknown keystore fault', () => new Error('KeyStoreException')],
     ])('leaves the gated entry alone after %s', async (_label, make) => {
         getGenericPassword.mockRejectedValue(make());
