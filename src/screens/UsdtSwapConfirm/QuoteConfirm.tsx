@@ -24,6 +24,7 @@ import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import Biometric from "../../../class/biometrics";
+import loc from "../../../loc";
 import styles from "./styles";
 
 type ReadyConversion = Extract<PreparedUsdtConversion, { ready: true }>;
@@ -64,11 +65,13 @@ type ReadyQuoteProps = {
     exactOut: boolean;
     destinationLabel: string;
     destinationValue: string;
+    /** The wallet of this app the destination came from, when one was picked. */
+    payout?: UsdtSwapPayout;
     secondsLeft: number;
 };
 
 /** The quote, as the quote states it. */
-function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destinationValue, secondsLeft }: ReadyQuoteProps) {
+function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destinationValue, payout, secondsLeft }: ReadyQuoteProps) {
     const q = prepared.quote;
     const firm = q.settleAmountIsFirm !== false;
     const sats = formatSats(toSats(q.settleAmount));
@@ -98,6 +101,7 @@ function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destination
                 <View style={styles.destinationBox}>
                     <Text style={styles.destinationValue}>{destinationValue}</Text>
                 </View>
+                {payout === 'cold' && <Text style={styles.rowNote}>{loc.cypherbox.usdt_sale.cold_check_address}</Text>}
             </View>
 
             {price !== null && <Row label="Price" value={`1 bitcoin for ${price} USDT, fees included`} />}
@@ -339,8 +343,17 @@ export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) 
                         prepared={quote.prepared}
                         onchain={plan.settle.network === 'bitcoin'}
                         exactOut={exactOut}
-                        destinationLabel={labelForSwapDestination(destination)}
+                        destinationLabel={
+                            payout === 'hot' || payout === 'cold'
+                                ? String(
+                                      loc.formatString(loc.cypherbox.usdt_sale.vault_address_label, {
+                                          wallet: payout === 'cold' ? loc.cypherbox.usdt_sale.wallet_cold : loc.cypherbox.usdt_sale.wallet_hot,
+                                      }),
+                                  )
+                                : labelForSwapDestination(destination)
+                        }
                         destinationValue={destination.value}
+                        payout={payout}
                         secondsLeft={secondsLeft}
                     />
                 )}

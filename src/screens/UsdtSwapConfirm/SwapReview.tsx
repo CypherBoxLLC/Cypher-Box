@@ -388,11 +388,9 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 )}
                 {buying && !!wallet && isVaultPayoutWallet(wallet) && available.includes(wallet) && (
                     <Text style={[review.feeLabel, review.railNote]}>
-                        {String(
-                            loc.formatString(loc.cypherbox.usdt_sale.vault_payout_note, {
-                                wallet: wallet === 'cold' ? loc.cypherbox.usdt_sale.wallet_cold : loc.cypherbox.usdt_sale.wallet_hot,
-                            }),
-                        )}
+                        {wallet === 'cold'
+                            ? loc.cypherbox.usdt_sale.cold_payout_note
+                            : String(loc.formatString(loc.cypherbox.usdt_sale.vault_payout_note, { wallet: loc.cypherbox.usdt_sale.wallet_hot }))}
                     </Text>
                 )}
 
