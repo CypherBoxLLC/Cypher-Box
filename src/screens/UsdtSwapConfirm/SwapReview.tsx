@@ -9,6 +9,15 @@ import { getTronConversionTerms, type TronConversionTerms } from "@Cypher/api/fl
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
 import { RECOMMENDED_SWAP_USDT, USDT_ASSET_LABEL } from "@Cypher/services/tron/constants";
 import { prepareBitcoinSale } from "@Cypher/services/tron/sellConversion";
+import {
+    type SaleSourceBalance,
+    knownLightningRefundTarget,
+    lightningRefundPrefill,
+    chooseArkDepositRail,
+    eligibleSaleSources,
+    isBitcoinSaleSource,
+} from "@Cypher/services/tron/sellSource";
+import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
 import { formatUsdtAmount, formatUsdtExact } from "@Cypher/services/tron/format";
 import {
     type SwapDirection,
@@ -20,10 +29,13 @@ import {
     sendAssetOf,
 } from "@Cypher/services/tron/swapConvert";
 import useAuthStore from "@Cypher/stores/authStore";
+import useUsdtSwapStore from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
+import loc from "../../../loc";
 import { invoiceForSwapPayout, isLightningPayoutWallet } from "./lightningPayout";
+import { strikeBitcoinSats } from "./strikeBalance";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
 import WalletPicker, { WALLET_LABEL, type SwapWallet, useAvailableSwapWallets } from "./WalletPicker";
 import styles, { review } from "./styles";
@@ -77,9 +89,39 @@ function Amount({ label, value, unit, sub }: { label: string; value: string; uni
  * rather than pretending to start a swap.
  */
 export default function SwapReview({ direction, sendAmount, receiveAmount, rate }: Props) {
-    const { walletID, coldStorageWalletID } = useAuthStore();
+    const { walletID, coldStorageWalletID, isArkAuth, arkBalance, arkBalanceDetail, strikeMe, strikeUser, user } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
-    const available = useAvailableSwapWallets();
+    const wallets_ = useAvailableSwapWallets();
+    const buying = isBuyingBitcoin(direction);
+    // Strike pays a sale over Lightning; receiving into it comes separately.
+    const offered = wallets_;
+
+    // Selling, only a wallet that holds the bitcoin can pay, and only one that
+    // holds more than the amount, since every source pays its fee on top.
+    // CoinOS keeps the user's sats elsewhere, so it never sells.
+    const saleCandidates = useMemo(
+        () => offered.filter(isBitcoinSaleSource),
+        [offered],
+    );
+    const available = useMemo(() => {
+        if (buying) return offered;
+        const sats = new BigNumber(sendAmount).shiftedBy(8).integerValue(BigNumber.ROUND_CEIL).toNumber();
+        const ids = { hot: walletID, cold: coldStorageWalletID };
+        const balances: SaleSourceBalance[] = saleCandidates.map((source) => {
+            if (source === 'ark') {
+                const spendable = isArkAuth && FEATURE_ARK_ENABLED ? arkBalanceDetail?.spendableSats ?? arkBalance : 0;
+                return { source, spendableSats: Number(spendable) || 0 };
+            }
+            if (source === 'strike') {
+                return { source, spendableSats: strikeBitcoinSats(strikeUser) };
+            }
+            const vault = findVaultWallet(source, wallets || [], ids);
+            const balance = typeof vault?.getBalance === 'function' ? Number(vault.getBalance()) : 0;
+            return { source, spendableSats: Number.isFinite(balance) ? balance : 0 };
+        });
+        return eligibleSaleSources(balances, sats);
+    }, [buying, offered, saleCandidates, sendAmount, walletID, coldStorageWalletID, wallets, isArkAuth, arkBalance, arkBalanceDetail, strikeUser]);
+    const hiddenForBalance = !buying && available.length < saleCandidates.length;
 
     const navigation = useNavigation<any>();
     const [wallet, setWallet] = useState<SwapWallet | null>(null);
@@ -103,7 +145,6 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
         };
     }, []);
 
-    const buying = isBuyingBitcoin(direction);
     const sendAsset = sendAssetOf(direction);
     const receiveAsset = receiveAssetOf(direction);
 
@@ -144,14 +185,40 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     // Allowed, just poor value. Never a reason to block: the floor that
     // refuses is the backend's, and this only explains the tradeoff.
     const smallSwap = buying && new BigNumber(sendAmount).isLessThan(RECOMMENDED_SWAP_USDT);
-    const pickerTitle = buying ? 'DEPOSIT BITCOIN TO' : 'SELL BITCOIN FROM';
+    const pickerTitle = buying ? 'DEPOSIT BITCOIN TO' : loc.cypherbox.usdt_sale.source_title;
+    // How the Bark Vault would pay, told here so the user knows what the
+    // quote screen will ask of the vault before they get there. Lightning
+    // needs a refund target of the user's; without one it is on chain.
+    // The Bark Vault pays over Lightning when a refund target is already
+    // known (remembered, or a signed-in account's address); the quote screen
+    // lets the user give one either way.
+    const saleRefundTarget = useUsdtSwapStore((state) => state.saleRefundTarget);
+    const arkRail = chooseArkDepositRail({
+        lightningOffered: true,
+        lightningRefundTarget: knownLightningRefundTarget({
+            remembered: saleRefundTarget,
+            prefill: lightningRefundPrefill({ strikeUsername: strikeMe?.username, coinosUsername: user?.username }),
+        }),
+    });
 
     const onContinue = async () => {
         if (!wallet || askingRef.current) return;
         if (!buying) {
-            // Only the vaults can sell. A refund goes back to the wallet the
-            // bitcoin left, and the Lightning rails have no durable address to
-            // send one to, so there is nothing to quote with.
+            if (wallet === 'ark' || wallet === 'strike') {
+                // The Bark Vault's and Strike's quote and payment are one
+                // screen each, as QuoteConfirm is for a deposit: it books the
+                // quote, prices the send and pays on one tap. Pushed, so this
+                // screen's own params are not rewritten underneath it.
+                if (!account) {
+                    setProblem(loc.cypherbox.usdt_sale.no_tron_address);
+                    return;
+                }
+                navigation.push('UsdtSwapConfirm', { direction, sendAmount, receiveAmount, rate, saleSource: wallet });
+                return;
+            }
+            // The on-chain vaults sell through their own send. A refund goes
+            // back to the wallet the bitcoin left, and CoinOS has no durable
+            // address to send one to, so there is nothing to quote with.
             if (!isVaultPayoutWallet(wallet)) {
                 setProblem(`Selling bitcoin from ${WALLET_LABEL[wallet]} is not available yet.`);
                 return;
@@ -233,7 +300,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             // prices the swap and is the only path that books and pays. Pushed
             // rather than navigated, so this screen's own params are not
             // rewritten underneath it.
-            navigation.push('UsdtSwapConfirm', { amount: sendAmount, destination });
+            navigation.push('UsdtSwapConfirm', { amount: sendAmount, destination, payoutWallet: wallet });
         } catch (error) {
             setProblem(
                 error instanceof Error && error.message
@@ -287,16 +354,44 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                     <WalletPicker
                         title={pickerTitle}
                         available={available}
-                        selected={wallet}
+                        selected={wallet && available.includes(wallet) ? wallet : null}
                         onSelect={setWallet}
                     />
                 ) : (
                     <View style={review.section}>
                         <Text style={review.sectionTitle}>{pickerTitle}</Text>
                         <Text style={review.feeLabel}>
-                            This phone has no bitcoin wallet to use yet. Create a vault or connect an account first.
+                            {!buying && saleCandidates.length > 0
+                                ? loc.cypherbox.usdt_sale.no_source_with_enough
+                                : 'This phone has no bitcoin wallet to use yet. Create a vault or connect an account first.'}
                         </Text>
                     </View>
+                )}
+                {hiddenForBalance && available.length > 0 && (
+                    <Text style={review.feeLabel}>{loc.cypherbox.usdt_sale.hidden_sources}</Text>
+                )}
+                {!buying && wallet === 'ark' && available.includes('ark') && (
+                    <Text style={[review.feeLabel, review.railNote]}>
+                        {arkRail === 'lightning'
+                            ? loc.cypherbox.usdt_sale.ark_rail_lightning_note
+                            : loc.cypherbox.usdt_sale.ark_rail_onchain_note}
+                    </Text>
+                )}
+                {!buying && wallet === 'strike' && available.includes('strike') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_rail_note}</Text>
+                )}
+                {buying && wallet === 'strike' && available.includes('strike') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_payout_note}</Text>
+                )}
+                {buying && wallet === 'ark' && available.includes('ark') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.bark_payout_note}</Text>
+                )}
+                {buying && !!wallet && isVaultPayoutWallet(wallet) && available.includes(wallet) && (
+                    <Text style={[review.feeLabel, review.railNote]}>
+                        {wallet === 'cold'
+                            ? loc.cypherbox.usdt_sale.cold_payout_note
+                            : String(loc.formatString(loc.cypherbox.usdt_sale.vault_payout_note, { wallet: loc.cypherbox.usdt_sale.wallet_hot }))}
+                    </Text>
                 )}
 
                 {!buying && (
@@ -325,7 +420,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                     <GradientButton
                         style={styles.button}
                         title="Continue"
-                        disabled={!wallet}
+                        disabled={!wallet || !available.includes(wallet)}
                         onPress={() => void onContinue()}
                         colors_={[colors.usdt.gradient1, colors.usdt.gradient2]}
                     />

@@ -1,8 +1,11 @@
 import React from "react";
 
 import type { SwapDirection } from "@Cypher/services/tron/swapConvert";
+import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 
+import ArkSaleConfirm from "./ArkSaleConfirm";
 import QuoteConfirm from "./QuoteConfirm";
+import StrikeSaleConfirm from "./StrikeSaleConfirm";
 import SwapReview from "./SwapReview";
 
 interface Props {
@@ -13,9 +16,13 @@ interface Props {
             sendAmount?: string;
             receiveAmount?: string;
             rate?: string | null;
+            /* From SwapReview, selling: the wallet that pays the bitcoin. */
+            saleSource?: 'ark' | 'strike';
             /* From the amount and destination screens: a pasted destination. */
             amount?: string;
             destination?: string;
+            /* From SwapReview, buying: the wallet the destination came from. */
+            payoutWallet?: UsdtSwapPayout;
         };
     };
 }
@@ -32,12 +39,34 @@ interface Props {
  *   - The amount and destination screens send an amount and a destination the
  *     user pasted, scanned or picked. That is QuoteConfirm, which books the
  *     quote and pays it.
+ *   - SwapReview, selling from the Bark Vault or Strike, sends the same figures
+ *     plus the source. That is ArkSaleConfirm or StrikeSaleConfirm, which books
+ *     the sale's quote, prices the send and pays it. The on-chain vaults go to
+ *     their own send instead.
  *
  * Both are registered under this one route name, so the card and the older
  * flow can keep the navigation they already had.
  */
 export default function UsdtSwapConfirm({ route }: Props) {
     const params = route?.params ?? {};
+
+    if (params.direction === 'btc_to_usdt' && params.sendAmount && params.saleSource === 'ark') {
+        return (
+            <ArkSaleConfirm
+                sendAmount={params.sendAmount}
+                receiveAmount={params.receiveAmount ?? null}
+            />
+        );
+    }
+
+    if (params.direction === 'btc_to_usdt' && params.sendAmount && params.saleSource === 'strike') {
+        return (
+            <StrikeSaleConfirm
+                sendAmount={params.sendAmount}
+                receiveAmount={params.receiveAmount ?? null}
+            />
+        );
+    }
 
     if (params.direction && params.sendAmount && params.receiveAmount) {
         return (
@@ -50,5 +79,5 @@ export default function UsdtSwapConfirm({ route }: Props) {
         );
     }
 
-    return <QuoteConfirm amount={params.amount ?? ''} destinationRaw={params.destination ?? ''} />;
+    return <QuoteConfirm amount={params.amount ?? ''} destinationRaw={params.destination ?? ''} payout={params.payoutWallet} />;
 }

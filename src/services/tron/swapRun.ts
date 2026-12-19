@@ -22,7 +22,18 @@
  */
 
 import type { ChainSwapOrder, ChainSwapPollResult, ChainSwapStall } from '../chainSwap';
-import { isTerminal } from '../chainSwap';
+import { isTerminal, requireChainSwapProvider } from '../chainSwap';
+import { isArkSendIndeterminate } from '../ark/indeterminate';
+import type { ArkSendResult } from '../ark/send';
+import type { PreparedBitcoinSale } from './sellConversion';
+import {
+    type ArkDepositRail,
+    type RunnerSaleSource,
+    isSalePaymentPending,
+    payBitcoinSaleFromArk,
+    payBitcoinSaleFromStrike,
+    railOfSale,
+} from './sellSource';
 import {
     type FollowUsdtConversionOptions,
     type PreparedUsdtConversion,
@@ -62,6 +73,36 @@ export type StoredSwapOrder = Omit<ChainSwapOrder, 'createdAt' | 'expiresAt' | '
 
 export type UsdtSwapTransfer = { readonly txID: string; readonly expirationMs: number };
 
+/**
+ * A sale of bitcoin from the Bark Vault, as the record keeps it.
+ *
+ * Present only on a swap that sells bitcoin for USDT; its absence means the
+ * record is a USDT deposit as before, so swaps stored by earlier builds read
+ * unchanged. On a sale `quote.depositAmount` is bitcoin and `settleAmount` is
+ * USDT, the reverse of a deposit.
+ */
+export type UsdtSaleDetails = {
+    /** The wallet that pays: the Bark Vault through the Ark send, or a Strike account through its Lightning rail. */
+    readonly source: RunnerSaleSource;
+    /** How the Bark Vault paid: a BOLT11 invoice, or a bitcoin address. */
+    readonly rail: ArkDepositRail;
+    /** Exactly what Flashnet was to receive, in sats. */
+    readonly depositSats: number;
+    /** The bitcoin, as a decimal string, to quote again from. */
+    readonly amountBtc: string;
+    /** What the Bark Vault charged, once the send returned. */
+    readonly feeSats: number | null;
+    /**
+     * The Ark send's own id once it returned: a txid on chain, a payment hash
+     * or the invoice over Lightning. Null until then, which after a restart
+     * means the app stopped before the send answered.
+     */
+    readonly sendId: string | null;
+};
+
+/** The wallet of this app the user picked to receive the bitcoin from a swap. */
+export type UsdtSwapPayout = 'ark' | 'coinos' | 'strike' | 'hot' | 'cold';
+
 export type UsdtSwapRecord = {
     /** The quote's id, which names the swap for its whole life. */
     readonly id: string;
@@ -74,6 +115,12 @@ export type UsdtSwapRecord = {
         readonly usdtAmount: string;
         /** The destination as they entered it, before classification. */
         readonly destination: string;
+        /**
+         * The wallet of this app the destination came from, when the user
+         * picked one rather than pasting. The screens read it to say what
+         * that wallet needs of them while the bitcoin is on its way.
+         */
+        readonly payout?: UsdtSwapPayout;
     };
     /** What the confirmed quote said. Amounts are decimal strings. */
     readonly quote: {
@@ -87,6 +134,8 @@ export type UsdtSwapRecord = {
     /** Every deposit transfer signed for this swap, oldest first, recorded before it was posted. */
     readonly transfers: readonly UsdtSwapTransfer[];
     readonly stall: ChainSwapStall;
+    /** Set when this swap sells bitcoin from the Bark Vault. */
+    readonly sale?: UsdtSaleDetails;
     /** Why the deposit did not go out, or why that is not known. Safe to show. */
     readonly sendError?: {
         readonly code: string;
@@ -106,6 +155,12 @@ export type UsdtSwapRunnerDeps = {
     readonly pay: (payment: UsdtConversionPayment) => Promise<ChainSwapOrder>;
     readonly follow: (order: ChainSwapOrder, options: FollowUsdtConversionOptions) => Promise<ChainSwapPollResult>;
     readonly settleTransfer: (txID: string, expirationMs: number) => Promise<UsdtTransferFate>;
+    /** Pay a sale's deposit from the Bark Vault. */
+    readonly payArkSale: (prepared: PreparedBitcoinSale) => Promise<ArkSendResult>;
+    /** Pay a sale's deposit, a Lightning invoice, from the Strike account. */
+    readonly payStrikeSale: (prepared: PreparedBitcoinSale) => Promise<{ id: string; feeSats: number | null }>;
+    /** Read an order once, to learn whether Flashnet has seen a deposit. */
+    readonly readOrder: (order: ChainSwapOrder) => Promise<ChainSwapPollResult>;
     readonly now: () => number;
 };
 
@@ -113,13 +168,37 @@ const DEFAULT_DEPS: UsdtSwapRunnerDeps = {
     pay: payment => payUsdtConversion(payment),
     follow: (order, options) => followUsdtConversion(order, options),
     settleTransfer: (txID, expirationMs) => awaitUsdtTransferOutcome(txID, expirationMs),
+    payArkSale: prepared => payBitcoinSaleFromArk(prepared),
+    payStrikeSale: prepared => payBitcoinSaleFromStrike(prepared),
+    readOrder: order => requireChainSwapProvider('flashnet').pollShift(order),
     now: () => Date.now(),
 };
+
+/**
+ * How long after a quote lapses a sale with no send id waits for Flashnet to
+ * report a deposit before it is written off as not sent.
+ *
+ * Only reached when the app stopped before the Ark send answered. An on-chain
+ * offboard is broadcast by the Ark server in a round, which can run after the
+ * two-minute quote ends, and Flashnet takes a late deposit at the price of
+ * the moment, so this leaves room for one. A Lightning payment either settled
+ * within the invoice's life or was refunded, so for it this is generous.
+ */
+export const SALE_NOT_SEEN_GRACE_MS = 15 * 60_000;
 
 export type UsdtSwapStart = {
     readonly prepared: Extract<PreparedUsdtConversion, { ready: true }>;
     readonly account: SendingAccount;
     readonly sign: UsdtTransferSigner;
+    readonly request: UsdtSwapRecord['request'];
+};
+
+export type UsdtSaleStart = {
+    readonly prepared: PreparedBitcoinSale;
+    /** Which wallet pays. The Bark Vault when not said, as the first sales were. */
+    readonly source?: RunnerSaleSource;
+    /** What the wallet said the send would cost, for the record; null when it only says so once paid. */
+    readonly feeSats: number | null;
     readonly request: UsdtSwapRecord['request'];
 };
 
@@ -132,6 +211,12 @@ export type UsdtSwapRunner = {
      * reports through the record. Throws when a swap is already under way.
      */
     start(input: UsdtSwapStart): void;
+    /**
+     * The same for a sale of bitcoin from the Bark Vault or a Strike account:
+     * record it, pay the quote's deposit through that wallet, then follow the
+     * order.
+     */
+    startSale(input: UsdtSaleStart): void;
     /** Carry on with the recorded swap: settle an interrupted send, or follow the order. */
     resume(): void;
     /**
@@ -143,6 +228,17 @@ export type UsdtSwapRunner = {
 };
 
 const NOTHING_MOVED = 'The deposit did not go out, so no USDT moved.';
+
+/** The wallet a sale pays from, as its messages name it. */
+const saleWallet = (source: RunnerSaleSource): string => (source === 'strike' ? 'Strike account' : 'Bark Vault');
+
+const unknownCode = (source: RunnerSaleSource): string => (source === 'strike' ? 'STRIKE_SEND_UNKNOWN' : 'ARK_SEND_UNKNOWN');
+
+const saleUnconfirmed = (source: RunnerSaleSource): string =>
+    `Could not confirm whether your ${saleWallet(source)} paid this swap. It may have, so do not sell this bitcoin again until this is settled. Check again once you are online.`;
+
+const saleNotSeen = (source: RunnerSaleSource): string =>
+    `Flashnet did not receive bitcoin for this swap while the quote held. If your ${saleWallet(source)} balance went down, the swap may still complete at Flashnet later: keep the reference.`;
 
 const UNCONFIRMED =
     'Could not confirm whether your deposit went out. It may still land, so do not swap this USDT again until this is settled. Check again once you are online.';
@@ -224,6 +320,98 @@ export function createUsdtSwapRunner(
         const record = store.get();
         return !sending && (!record || ENDED.includes(record.phase));
     };
+
+    /** Pay a sale from its wallet. Its outcome is the wallet's own answer, not a chain read. */
+    async function sendSale(id: string, input: UsdtSaleStart): Promise<void> {
+        const source = input.source ?? 'ark';
+        try {
+            const paid =
+                source === 'strike' ? await deps.payStrikeSale(input.prepared) : await deps.payArkSale(input.prepared);
+            const record = store.get();
+            if (!record || record.id !== id || !record.sale) return;
+            // The wallet's send returned, so the deposit is on its way. Flashnet
+            // shows no order until it sees it, so the stall clock starts here,
+            // keyed on the send's id as the deposit id (see pollShift).
+            const sendId = paid.id || null;
+            patch(id, {
+                phase: 'following',
+                order: {
+                    ...record.order,
+                    ...(sendId ? { depositTxId: sendId } : {}),
+                    statusChangedAtMs: deps.now(),
+                },
+                sale: { ...record.sale, sendId, feeSats: paid.feeSats },
+                sendError: undefined,
+            });
+        } catch (error) {
+            const message = error instanceof Error && error.message ? error.message : '';
+            if (isArkSendIndeterminate(error) || isSalePaymentPending(error)) {
+                // The payment may still be in flight: the Ark send could not
+                // tell, or Strike took it and cannot confirm it. Nothing is
+                // offered that could pay twice until Flashnet, or the user,
+                // settles it.
+                patch(id, {
+                    phase: 'unconfirmed',
+                    sendError: { code: unknownCode(source), message: message || saleUnconfirmed(source), remedy: 'check_status' },
+                });
+                return;
+            }
+            // The wallet settled it: a refused or refunded payment, and the
+            // sats are still there. Its message says what happened.
+            patch(id, {
+                phase: 'not_sent',
+                sendError: {
+                    code: source === 'strike' ? 'STRIKE_SEND_FAILED' : 'ARK_SEND_FAILED',
+                    message: message || `The ${saleWallet(source)} did not pay. Nothing was sent.`,
+                    remedy: 'retry',
+                },
+            });
+        }
+    }
+
+    /**
+     * Settle a sale interrupted before the wallet's send answered.
+     *
+     * There is no chain to read as `check` does for a Tron transfer: an Ark
+     * or Strike payment's receipt is the send's own answer, which was lost
+     * with the process. Flashnet is the next best witness, since it reports an order
+     * the moment it sees the deposit. Until it does, and the quote plus a
+     * grace has lapsed, the outcome stays unconfirmed and no new swap starts.
+     */
+    async function checkSale(id: string): Promise<void> {
+        const record = store.get();
+        if (!record || record.id !== id || !record.sale) return;
+        if (record.sale.sendId) {
+            // The send answered before the app stopped: the deposit is out.
+            patch(id, { phase: 'following', sendError: undefined });
+            return;
+        }
+        patch(id, { phase: 'checking' });
+        try {
+            const { order } = await deps.readOrder(fromStoredOrder(record.order));
+            const seen = order.status !== 'awaiting_deposit' || order.depositTxId !== undefined;
+            if (seen) {
+                patch(id, { phase: 'following', order: toStoredOrder(order), sendError: undefined });
+                return;
+            }
+            if (deps.now() > record.order.expiresAtMs + SALE_NOT_SEEN_GRACE_MS) {
+                patch(id, {
+                    phase: 'not_sent',
+                    sendError: { code: 'NOT_SEEN', message: saleNotSeen(record.sale.source), remedy: 'retry' },
+                });
+                return;
+            }
+            patch(id, {
+                phase: 'unconfirmed',
+                sendError: { code: unknownCode(record.sale.source), message: saleUnconfirmed(record.sale.source), remedy: 'check_status' },
+            });
+        } catch {
+            patch(id, {
+                phase: 'unconfirmed',
+                sendError: { code: unknownCode(record.sale.source), message: saleUnconfirmed(record.sale.source), remedy: 'check_status' },
+            });
+        }
+    }
 
     async function send(id: string, input: UsdtSwapStart): Promise<void> {
         try {
@@ -334,13 +522,48 @@ export function createUsdtSwapRunner(
             runToEnd(id, () => send(id, input));
         },
 
+        startSale(input) {
+            if (!canStart()) {
+                throw new Error('A swap is already under way');
+            }
+            const { prepared, request } = input;
+            const now = deps.now();
+            const id = prepared.quote.id;
+            store.set({
+                id,
+                phase: 'sending',
+                startedAtMs: now,
+                updatedAtMs: now,
+                request,
+                quote: {
+                    depositAmount: prepared.quote.depositAmount,
+                    settleAmount: prepared.quote.settleAmount,
+                    settleAmountIsFirm: prepared.quote.settleAmountIsFirm !== false,
+                    minSettleAmount: prepared.quote.minSettleAmount ?? null,
+                },
+                order: toStoredOrder(prepared.order),
+                transfers: [],
+                stall: 'none',
+                sale: {
+                    source: input.source ?? 'ark',
+                    rail: railOfSale(prepared),
+                    depositSats: prepared.depositSats,
+                    amountBtc: prepared.depositAmount,
+                    feeSats: input.feeSats,
+                    sendId: null,
+                },
+            });
+            runToEnd(id, () => sendSale(id, input));
+        },
+
         resume() {
             const record = store.get();
             if (!record || sending) return;
             if (record.phase === 'sending' || record.phase === 'checking' || record.phase === 'unconfirmed') {
                 // Not sending in this session, so the app stopped mid-send or
-                // the outcome was unreadable. The chain decides what happened.
-                runToEnd(record.id, () => check(record.id));
+                // the outcome was unreadable. The chain decides what happened,
+                // or Flashnet does for a sale paid from the Bark Vault.
+                runToEnd(record.id, () => (record.sale ? checkSale(record.id) : check(record.id)));
             } else if (record.phase === 'following') {
                 void follow(record.id).catch(() => undefined);
             }

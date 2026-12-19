@@ -2,9 +2,10 @@ import React from "react";
 import { Image, TouchableOpacity, View } from "react-native";
 
 import { Text } from "@Cypher/component-library";
-import { CoinOS, Cold1, Electricity, Hot } from "@Cypher/assets/images";
+import { CoinOS, Cold1, Electricity, Hot, StrikeFull } from "@Cypher/assets/images";
 import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
-import { isCoinosAllowed } from "@Cypher/services/featureFlags";
+import { isStrikeInBuild } from "@Cypher/services/buildFlavor";
+import { isCoinosAllowed, isStrikeAllowed } from "@Cypher/services/featureFlags";
 import useAuthStore from "@Cypher/stores/authStore";
 import { colors } from "@Cypher/style-guide";
 
@@ -13,13 +14,14 @@ import { picker } from "./styles";
 /**
  * The wallets a USDT swap can put bitcoin into, or take it out of.
  *
- * The same four the buy flow offers (see ReviewPayment's deposit picker), less
- * Strike: Strike holds fiat and a swap here is already the bitcoin leg. The ids
- * match that screen's PurchaseDest so the two read the same way.
+ * The same five the buy flow offers (see ReviewPayment's deposit picker). The
+ * ids match that screen's PurchaseDest so the two read the same way. Strike
+ * takes part through its bitcoin balance, over Lightning, like CoinOS.
  */
-export type SwapWallet = 'coinos' | 'ark' | 'hot' | 'cold';
+export type SwapWallet = 'strike' | 'coinos' | 'ark' | 'hot' | 'cold';
 
 export const WALLET_LABEL: Record<SwapWallet, string> = {
+    strike: 'Strike',
     coinos: 'CoinOS',
     ark: 'Bark Vault',
     hot: 'Hot Vault',
@@ -34,8 +36,11 @@ export const WALLET_LABEL: Record<SwapWallet, string> = {
  * the two on-chain vaults by whether their wallet exists.
  */
 export function useAvailableSwapWallets(): SwapWallet[] {
-    const { isAuth, isArkAuth, walletID: hotVaultWalletID, coldStorageWalletID } = useAuthStore();
+    const { isAuth, isStrikeAuth, isArkAuth, walletID: hotVaultWalletID, coldStorageWalletID } = useAuthStore();
     const available: SwapWallet[] = [];
+    // The condition the Lightning swap sheet uses for its Strike tile: the
+    // rail in this build, allowed here, and signed in.
+    if (isStrikeInBuild() && !!isStrikeAuth && isStrikeAllowed()) available.push('strike');
     if (!!isAuth && isCoinosAllowed()) available.push('coinos');
     if (!!isArkAuth && FEATURE_ARK_ENABLED) available.push('ark');
     if (hotVaultWalletID) available.push('hot');
@@ -45,6 +50,7 @@ export function useAvailableSwapWallets(): SwapWallet[] {
 
 /** The ring each wallet wears when it is the one selected. */
 const OUTLINE: Record<SwapWallet, string> = {
+    strike: colors.white,
     coinos: colors.pink.shadowTopNew,
     ark: colors.ark.light,
     hot: colors.green,
@@ -78,8 +84,8 @@ function WalletTile({
             accessibilityState={{ selected }}
             accessibilityLabel={label}
         >
-            {wallet === 'coinos' ? (
-                <Image source={CoinOS} style={picker.logo} resizeMode="contain" />
+            {wallet === 'coinos' || wallet === 'strike' ? (
+                <Image source={wallet === 'coinos' ? CoinOS : StrikeFull} style={picker.logo} resizeMode="contain" />
             ) : (
                 <View style={picker.tileInner}>
                     <Image

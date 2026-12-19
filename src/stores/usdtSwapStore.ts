@@ -15,6 +15,12 @@ import { zustandStorage } from "./index";
  */
 type UsdtSwapState = {
     record: UsdtSwapRecord | null;
+    /**
+     * The Lightning address the user last gave as the refund target of a Bark
+     * Vault sale, offered again next time. Null until a sale used one.
+     */
+    saleRefundTarget: string | null;
+    setSaleRefundTarget: (target: string | null) => void;
 };
 
 // Whether the stored swap has been read back, successfully or not. Tracked
@@ -30,7 +36,11 @@ const markReadBack = () => {
 
 const useUsdtSwapStore = create<UsdtSwapState>()(
     persist(
-        (): UsdtSwapState => ({ record: null }),
+        (set): UsdtSwapState => ({
+            record: null,
+            saleRefundTarget: null,
+            setSaleRefundTarget: (target) => set({ saleRefundTarget: target }),
+        }),
         {
             name: "usdt-swap-store",
             storage: createJSONStorage(() => zustandStorage),
@@ -59,6 +69,24 @@ function logIfFinished(previous: UsdtSwapRecord | null, next: UsdtSwapRecord | n
         order.status === 'settled' || order.status === 'refunded' || order.status === 'expired'
             ? order.status
             : 'failed';
+    if (next.sale) {
+        // A sale: bitcoin left the Bark Vault and USDT arrived on Tron.
+        recordFinishedSwap({
+            id: order.id,
+            atMs: next.updatedAtMs,
+            usdtAmount: status === 'settled' ? order.settleAmount ?? quote.settleAmount : quote.settleAmount,
+            settleAmount: status === 'settled' ? order.settleAmount ?? quote.settleAmount : null,
+            settleNetwork: 'tron',
+            settleAddress: order.settleAddress,
+            status,
+            sale: {
+                source: next.sale.source,
+                btcAmount: next.sale.amountBtc,
+                ...(order.settleTxId ? { settleTxId: order.settleTxId } : {}),
+            },
+        });
+        return;
+    }
     recordFinishedSwap({
         id: order.id,
         atMs: next.updatedAtMs,
