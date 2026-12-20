@@ -63,6 +63,9 @@ import SigningHome from "../SigningHome";
 import { daySituation, type HomeNotice } from "@Cypher/services/homeNotices";
 const A = require('../../../blue_modules/analytics');
 import CreateLightningAccount from "./CreateLightningAccount";
+import VaultReceiveSendRow from "./CreateLightningAccount/VaultReceiveSendRow";
+import { isUsdtAvailable } from "@Cypher/services/tron/config";
+import { walletCanHoldUsdt } from "@Cypher/services/tron/account";
 import WalletsView, { WalletsViewHandle } from "./WalletsView";
 import SendListNew from "./SendListNew";
 import TopupList from "./TopupList";
@@ -1020,6 +1023,17 @@ export default function HomeScreen({ route }: Props) {
   //   cold: ColdStorageTab,
   // });
 
+  // No Lightning wallet of any kind (CoinOS, Strike or Bark). Home then draws
+  // the "Unlock Lightning Wallet" card where the wallet carousel would be.
+  const noLightningWallet = !isAuth && !isStrikeAuth && !isArkAuth;
+  // ... unless the Hot Vault can hold USDT. The USDT card only lives in the
+  // carousel, and the USDT account rides on the Hot Vault's seed, so a user
+  // with vaults alone would otherwise hold dollars Home never shows. The
+  // carousel then opens on the Lightning card's stand-in (WalletsView), with
+  // the USDT card one swipe away. Same gate as the carousel's USDT slide;
+  // useRegionGate above re-renders when a late region read moves it.
+  const usdtWithoutLightning = noLightningWallet && isUsdtAvailable() && walletCanHoldUsdt(wallet);
+
   // Single contextual tip for the homepage, priority ordered. Drawn as a green
   // notice icon on the wallet card (components/HomeNotices); `situation` is
   // what brings it back after the user ignores it.
@@ -1144,7 +1158,7 @@ export default function HomeScreen({ route }: Props) {
                   against the header in those configurations. Strike-
                   included cases stay at their existing translateY
                   values — that layout was already tuned correctly. */}
-              <Animated.View style={{ opacity: enterAnim, transform: [{ translateY: -31 /* lift Total Balance card 31pt up. Was -25, raised 6pt. The cards/send-receive base below moves the same 6pt, so the whole cluster rises together and the gap between the card and the wallet cards is unchanged. */ }, { translateY: (!isAuth && !isLoading && !isStrikeAuth && !isArkAuth) ? 8 /* no LN wallet: net stays -23, deliberately UNCHANGED by the 6pt lift in the base above (branch raised 2 -> 8 to cancel it). This layout is correct as-is and must not move. Original note: drop the Total Balance box + Unlock-Lightning card + send/receive so they stop overlapping the "Total Assets" header */ : (!isLoading && isStrikeAuth && isArkAuth && !isAuth) ? 7 /* Strike+Ark (no Coinos): balance box down 15pt vs prior -33 so the header doesn't crowd the Ark card on this combo */ : (!isLoading && isAuth && isStrikeAuth && isArkAuth) ? 7 : (!isLoading && isAuth && isStrikeAuth && !isArkAuth) ? 7 : (!isLoading && isStrikeAuth && !isAuth && !isArkAuth) ? 7 : (!isLoading && isAuth && !isStrikeAuth && !isArkAuth) ? -8 : (!isLoading && !isAuth && !isStrikeAuth && isArkAuth) ? -13 : (!isLoading && isAuth && !isStrikeAuth && isArkAuth) ? 7 /* Coinos+Ark: balance box down a touch toward the card, but keep clear space above the cards (tighten the 2-box cluster modestly) */ : -53 }, { translateY: enterTranslate }] }}>
+              <Animated.View style={{ opacity: enterAnim, transform: [{ translateY: -31 /* lift Total Balance card 31pt up. Was -25, raised 6pt. The cards/send-receive base below moves the same 6pt, so the whole cluster rises together and the gap between the card and the wallet cards is unchanged. */ }, { translateY: (usdtWithoutLightning && !isLoading) ? 7 /* no LN wallet, USDT card: a two-page carousel like Strike alone, so the box takes that case's value; tuned on its own, the other cases keep theirs */ : (!isAuth && !isLoading && !isStrikeAuth && !isArkAuth) ? 8 /* no LN wallet: net stays -23, deliberately UNCHANGED by the 6pt lift in the base above (branch raised 2 -> 8 to cancel it). This layout is correct as-is and must not move. Original note: drop the Total Balance box + Unlock-Lightning card + send/receive so they stop overlapping the "Total Assets" header */ : (!isLoading && isStrikeAuth && isArkAuth && !isAuth) ? 7 /* Strike+Ark (no Coinos): balance box down 15pt vs prior -33 so the header doesn't crowd the Ark card on this combo */ : (!isLoading && isAuth && isStrikeAuth && isArkAuth) ? 7 : (!isLoading && isAuth && isStrikeAuth && !isArkAuth) ? 7 : (!isLoading && isStrikeAuth && !isAuth && !isArkAuth) ? 7 : (!isLoading && isAuth && !isStrikeAuth && !isArkAuth) ? -8 : (!isLoading && !isAuth && !isStrikeAuth && isArkAuth) ? -13 : (!isLoading && isAuth && !isStrikeAuth && isArkAuth) ? 7 /* Coinos+Ark: balance box down a touch toward the card, but keep clear space above the cards (tighten the 2-box cluster modestly) */ : -53 }, { translateY: enterTranslate }] }}>
                 <BalanceView
                   // balance={`${(btc(1) * (Number(balance) || 0)) + (Number(ColdStorageBalanceVault?.split(' ')[0]) || 0) + (Number(balanceVault?.split(' ')[0]) || 0)} BTC`}
                   // Ark balance is stored in zustand as plain sats (see
@@ -1186,10 +1200,12 @@ export default function HomeScreen({ route }: Props) {
               the prior layout — paired with the BalanceView shift above
               so the gap between them stays the same. Strike-included
               cases stay at their existing translateY values. */}
-          <Animated.View style={{ opacity: enterAnim, transform: [{ translateY: -30 /* lift wallet cards + circular view + send/receive group 30pt up. Raised 6pt to match the Total Assets card base above, so the cluster moves as one and the card-to-wallets gap tuned earlier is preserved. Previously -24, itself relaxed by 6pt so every Lightning-wallet combination sits clear of the Total Assets card instead of touching it. Changing the BASE keeps all per-combination tuning below intact and shifts them equally. */ }, { translateY: (!isAuth && !isLoading && !isStrikeAuth && !isArkAuth) ? 2 /* no LN wallet: net stays -28, deliberately unaffected by the base changes above (branch moved -4 -> 2 to cancel the 6pt lift). This layout is correct as-is and must not move. This case renders the Unlock-Lightning CTA rather than a wallet card, and it was already spaced correctly. */ : (!isLoading && isArkAuth && !isStrikeAuth && !isAuth) ? -20 : (!isLoading && isAuth && !isStrikeAuth && !isArkAuth) ? homeLift(-26, -13) /* CoinOS alone: measured 25pt under the Total Balance box (box ends 274, card at 299). This is the only single-page carousel, no fiat card means no indicator row, so it reflows unlike every other combo and a shared constant does not transfer. -26 brings it to ~12. */ : (!isLoading && isAuth && isStrikeAuth && isArkAuth) ? homeLift(-13, 0) /* all-three: both carousel pages sat ~25-28pt below the Total Balance box. Lift the cluster 13pt so the Ark card and the Strike/Coinos circular pair both close up to it. The shared Receive/Send row rides along and this combo's BUTTONS_TOP above puts the space back underneath. */ : (!isLoading && isStrikeAuth && isArkAuth) ? homeLift(-8, -5) /* Strike+Ark: 7pt up, to close the gap between the Total Balance box and the wallet card. The Receive/Send row rides along, and this combo's BUTTONS_TOP above adds the space back below the card. */ : (!isLoading && isStrikeAuth && !isAuth && !isArkAuth) ? homeLift(-3, 17) /* Strike alone: was 17, which left the card 32pt under the Total Balance box (box ends 272, card at 304). -3 brings it to ~12, the gap approved for Strike+Ark. Not the same number as that combo (-8) because this one is a two-page carousel where that one is three, which is worth ~5pt of reflow. */ : (!isLoading && isAuth && isStrikeAuth && !isArkAuth) ? homeLift(-13, 12) /* CoinOS+Strike, no Ark: the circular pair sat 41pt under the Total Balance box (box ends 267, circles start 308). Lift 25pt to bring it to ~16. The Receive/Send pair lives inside CircularView here, not the shared row, so it rides along and the spacing under the circles is unchanged. */ : (!isLoading && isAuth && !isStrikeAuth && isArkAuth) ? -1 : -68 }, { translateY: enterTranslate }] }}>
+          <Animated.View style={{ opacity: enterAnim, transform: [{ translateY: -30 /* lift wallet cards + circular view + send/receive group 30pt up. Raised 6pt to match the Total Assets card base above, so the cluster moves as one and the card-to-wallets gap tuned earlier is preserved. Previously -24, itself relaxed by 6pt so every Lightning-wallet combination sits clear of the Total Assets card instead of touching it. Changing the BASE keeps all per-combination tuning below intact and shifts them equally. */ }, { translateY: (usdtWithoutLightning && !isLoading) ? homeLift(-8, 12) /* no LN wallet, USDT card: the carousel holds the Unlock-Lightning card and the USDT card, a two-page carousel like Strike alone. Measured on the iPhone 17 Pro sim at that case's -3: the card sat 17pt under the Total Balance box, 5pt more than the ~12 tuned for the Lightning combos, so 5pt up. Android gets the same 5pt on top of that case's value, unmeasured. Tuned on its own, the other cases keep theirs */ : (!isAuth && !isLoading && !isStrikeAuth && !isArkAuth) ? 2 /* no LN wallet: net stays -28, deliberately unaffected by the base changes above (branch moved -4 -> 2 to cancel the 6pt lift). This layout is correct as-is and must not move. This case renders the Unlock-Lightning CTA rather than a wallet card, and it was already spaced correctly. */ : (!isLoading && isArkAuth && !isStrikeAuth && !isAuth) ? -20 : (!isLoading && isAuth && !isStrikeAuth && !isArkAuth) ? homeLift(-26, -13) /* CoinOS alone: measured 25pt under the Total Balance box (box ends 274, card at 299). This is the only single-page carousel, no fiat card means no indicator row, so it reflows unlike every other combo and a shared constant does not transfer. -26 brings it to ~12. */ : (!isLoading && isAuth && isStrikeAuth && isArkAuth) ? homeLift(-13, 0) /* all-three: both carousel pages sat ~25-28pt below the Total Balance box. Lift the cluster 13pt so the Ark card and the Strike/Coinos circular pair both close up to it. The shared Receive/Send row rides along and this combo's BUTTONS_TOP above puts the space back underneath. */ : (!isLoading && isStrikeAuth && isArkAuth) ? homeLift(-8, -5) /* Strike+Ark: 7pt up, to close the gap between the Total Balance box and the wallet card. The Receive/Send row rides along, and this combo's BUTTONS_TOP above adds the space back below the card. */ : (!isLoading && isStrikeAuth && !isAuth && !isArkAuth) ? homeLift(-3, 17) /* Strike alone: was 17, which left the card 32pt under the Total Balance box (box ends 272, card at 304). -3 brings it to ~12, the gap approved for Strike+Ark. Not the same number as that combo (-8) because this one is a two-page carousel where that one is three, which is worth ~5pt of reflow. */ : (!isLoading && isAuth && isStrikeAuth && !isArkAuth) ? homeLift(-13, 12) /* CoinOS+Strike, no Ark: the circular pair sat 41pt under the Total Balance box (box ends 267, circles start 308). Lift 25pt to bring it to ~16. The Receive/Send pair lives inside CircularView here, not the shared row, so it rides along and the spacing under the circles is unchanged. */ : (!isLoading && isAuth && !isStrikeAuth && isArkAuth) ? -1 : -68 }, { translateY: enterTranslate }] }}>
             {/*
               Carousel-vs-CTA gate. Falls through to CreateLightningAccount only
-              when NO Lightning provider (CoinOS / Strike / Ark) is connected.
+              when NO Lightning provider (CoinOS / Strike / Ark) is connected
+              and there is no USDT card to show; with one, WalletsView carries
+              the same card as its first slide (usdtWithoutLightning above).
               Adding isArkAuth here is what makes a freshly-created Ark wallet
               actually appear in the carousel — without it, an Ark-only user
               still sees the "Create Lightning Account" CTA on Home.
@@ -1200,30 +1216,14 @@ export default function HomeScreen({ route }: Props) {
               to measure a slightly different Y for the active item. The extra
               22pt compensates for that centroid shift.
             */}
-            {!isAuth && !isLoading && !isStrikeAuth && !isArkAuth ? (
+            {noLightningWallet && !isLoading && !usdtWithoutLightning ? (
               <>
                 <CreateLightningAccount onPress={loginClickHandler} />
                 {(hasSavingVault || hasColdStorage) && (
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10, paddingHorizontal: 20 }}>
-                    <GradientView
-                      onPress={() => { setReceiveType(true); refRBSheet.current.open(); }}
-                      topShadowStyle={{ shadowOffset: { width: 2, height: 2 }, shadowRadius: 2, shadowOpacity: 2, shadowColor: '#555555', borderRadius: 25, width: (screenWidth / 2) - 60, height: 47, justifyContent: 'center', alignItems: 'center' }}
-                      bottomShadowStyle={{ shadowOffset: { width: -2, height: -2 }, shadowRadius: 2, shadowOpacity: 0.64, shadowColor: '#333333', borderRadius: 25, width: (screenWidth / 2) - 60, height: 47, justifyContent: 'center', position: 'absolute' }}
-                      style={{ shadowColor: '#040404CC', shadowOffset: { width: 8, height: 8 }, shadowOpacity: 0.80, shadowRadius: 16, elevation: 8 }}
-                      linearGradientStyle={{ shadowColor: '#27272C7A', shadowOffset: { width: -8, height: -8 }, shadowOpacity: 0.48, shadowRadius: 12, elevation: 8 }}
-                    >
-                      <Text h3 style={{ ...shadow.text25 }}>{loc.cypherbox.home.receive}</Text>
-                    </GradientView>
-                    <GradientView
-                      onPress={() => { refSendRBSheet.current.open(); }}
-                      topShadowStyle={{ shadowOffset: { width: 2, height: 2 }, shadowRadius: 2, shadowOpacity: 2, shadowColor: '#555555', borderRadius: 25, width: (screenWidth / 2) - 60, height: 47, justifyContent: 'center', alignItems: 'center' }}
-                      bottomShadowStyle={{ shadowOffset: { width: -2, height: -2 }, shadowRadius: 2, shadowOpacity: 0.64, shadowColor: '#333333', borderRadius: 25, width: (screenWidth / 2) - 60, height: 47, justifyContent: 'center', position: 'absolute' }}
-                      style={{ shadowColor: '#040404CC', shadowOffset: { width: 8, height: 8 }, shadowOpacity: 0.80, shadowRadius: 16, elevation: 8 }}
-                      linearGradientStyle={{ shadowColor: '#27272C7A', shadowOffset: { width: -8, height: -8 }, shadowOpacity: 0.48, shadowRadius: 12, elevation: 8 }}
-                    >
-                      <Text h3 style={{ ...shadow.text25 }}>{loc.cypherbox.home.send}</Text>
-                    </GradientView>
-                  </View>
+                  <VaultReceiveSendRow
+                    onReceive={() => { setReceiveType(true); refRBSheet.current.open(); }}
+                    onSend={() => { refSendRBSheet.current.open(); }}
+                  />
                 )}
               </>
             ) : !isLoading && (
@@ -1250,6 +1250,7 @@ export default function HomeScreen({ route }: Props) {
                   setCarouselTotal(total);
                   setCarouselKinds(kinds);
                 }}
+                onCreateLightning={loginClickHandler}
               />
             )}
           </Animated.View>
@@ -1262,12 +1263,12 @@ export default function HomeScreen({ route }: Props) {
               the loading-spinner placeholder and the BottomBar so they
               stay aligned across the loading transition. */}
           {!isLoading && (isWalletLoaded || isColdWalletLoaded) &&
-            <Animated.View style={{height: 205, marginTop: 5, marginBottom: 0, justifyContent: 'center', alignItems: 'center', opacity: enterAnim, transform: [{ translateY: ((isAuth || isStrikeAuth || isArkAuth) ? -30 : -70) + (Platform.OS === 'android' ? 20 : 0) }, { translateY: enterTranslate }]}}>
+            <Animated.View style={{height: 205, marginTop: 5, marginBottom: 0, justifyContent: 'center', alignItems: 'center', opacity: enterAnim, transform: [{ translateY: ((isAuth || isStrikeAuth || isArkAuth) ? -30 : usdtWithoutLightning ? -30 /* no LN wallet, USDT card: the carousel above is as tall as with a Lightning wallet, so the vault block keeps that distance */ : -70) + (Platform.OS === 'android' ? 20 : 0) }, { translateY: enterTranslate }]}}>
               <ActivityIndicator size="small" color="#23C47F" />
             </Animated.View>
           }
           {!isLoading && !isWalletLoaded && !isColdWalletLoaded &&
-            <Animated.View style={{height: 205, marginBottom: 20, opacity: enterAnim, transform: [{ translateY: ((isAuth || isStrikeAuth || isArkAuth) ? -30 : -70) + (Platform.OS === 'android' ? 20 : 0) }, { translateY: enterTranslate }]}}>
+            <Animated.View style={{height: 205, marginBottom: 20, opacity: enterAnim, transform: [{ translateY: ((isAuth || isStrikeAuth || isArkAuth) ? -30 : usdtWithoutLightning ? -30 /* no LN wallet, USDT card: the carousel above is as tall as with a Lightning wallet, so the vault block keeps that distance */ : -70) + (Platform.OS === 'android' ? 20 : 0) }, { translateY: enterTranslate }]}}>
               <BottomBar
                 balance={balance}
                 balanceVault={balanceVault}
