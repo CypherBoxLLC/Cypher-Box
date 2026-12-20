@@ -170,10 +170,13 @@ export default function UsdtSwapProgress() {
     const canStopFollowing =
         record.phase === 'following' && (view.showSupport || !!record.followError);
     // The landed deposit, or until one is known the newest transfer signed,
-    // which is the one support would look for. None once nothing was sent.
+    // which is the one support would look for. Once nothing was sent, only a
+    // transfer that reached a block and failed there is worth showing.
     const landedTxId = record.order.depositTxId;
     const depositTxId =
-        record.phase === 'not_sent' ? undefined : landedTxId ?? record.transfers[record.transfers.length - 1]?.txID;
+        record.phase === 'not_sent'
+            ? record.sendError?.txID
+            : landedTxId ?? record.transfers[record.transfers.length - 1]?.txID;
     const support = getChainSwapProvider('flashnet').supportUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
     const titleColor =
         view.tone === 'success' ? colors.usdt.light : view.tone === 'problem' ? colors.redLight : colors.white;

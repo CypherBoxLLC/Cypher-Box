@@ -141,6 +141,11 @@ export type UsdtSwapRecord = {
         readonly code: string;
         readonly message: string;
         readonly remedy: TronSendRemedy;
+        /**
+         * The transfer that reached a block and failed there. Nothing moved,
+         * but it is on the chain, and support will ask for it.
+         */
+        readonly txID?: string;
     };
     /** The last failure to read the order while following it. Safe to show. */
     readonly followError?: string;
@@ -274,7 +279,16 @@ function sendFailure(error: unknown, signed: boolean): Pick<UsdtSwapRecord, 'pha
     // The send module has settled these against the backend or the chain:
     // nothing moved, and its message says what to do.
     if (error instanceof TronSendError && !error.indeterminate) {
-        return { phase: 'not_sent', sendError: { code: error.code, message: error.message, remedy: error.remedy } };
+        const txID = error.code === 'FAILED_ON_CHAIN' ? error.detail.txID : undefined;
+        if (txID) {
+            // The reference outlives the record: a user who taps Try again
+            // drops the record, and this is what the chain can be asked about.
+            console.warn(`[USDT swap] deposit failed on chain: ${error.detail.reason ?? 'FAILED'} ${txID}`);
+        }
+        return {
+            phase: 'not_sent',
+            sendError: { code: error.code, message: error.message, remedy: error.remedy, ...(txID ? { txID } : {}) },
+        };
     }
     // An indeterminate send, or anything unexpected once a transfer was
     // signed: that transfer may be on its way to a block.
