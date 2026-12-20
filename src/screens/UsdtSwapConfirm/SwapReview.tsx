@@ -173,12 +173,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             const pct = share(part);
             return pct ? `${pct}, ${money(part)}` : money(part);
         };
-        return {
-            charge: line(new BigNumber(terms.charge)),
-            service: line(service),
-            total: line(total),
-            rateFeePercent: new BigNumber(terms.rateFee).multipliedBy(100).decimalPlaces(2).toFixed(),
-        };
+        return { total: line(total) };
     }, [buying, terms, sendAmount]);
 
     const rateLine = formatRateLine(rate, direction);
@@ -326,9 +321,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 {fees ? (
                     <View style={review.section}>
                         <Text style={review.sectionTitle}>FEES</Text>
-                        <FeeRow label="Tron network cost" value={fees.charge} />
-                        <FeeRow label={`Cypher Box fee, ${fees.rateFeePercent}% plus a flat part`} value={fees.service} />
-                        <FeeRow label="Total, taken from what you send" value={fees.total} />
+                        <FeeRow label="Fee, taken from what you send" value={fees.total} />
                         {smallSwap && (
                             <View style={review.advice}>
                                 <Text bold style={review.adviceTitle}>
