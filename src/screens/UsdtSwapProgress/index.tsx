@@ -7,7 +7,7 @@ import SimpleToast from "react-native-simple-toast";
 import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton, UsdtSuccess } from "@Cypher/components";
 import { Bitcoin, Check, Electricity } from "@Cypher/assets/images";
-import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
+import { dispatchPopToTop, resetAndNavigate } from "@Cypher/helpers/navigation";
 import { tryClaimArkLightningReceives } from "@Cypher/services/ark";
 import { getChainSwapProvider } from "@Cypher/services/chainSwap";
 import {
@@ -92,7 +92,9 @@ export default function UsdtSwapProgress() {
         return () => clearInterval(timer);
     }, [payingIntoBark]);
 
-    const goHome = () => dispatchReset('HomeScreen');
+    // Back to Home as it was left, so an amount typed on the USDT card is
+    // still there; the card itself says what is under way.
+    const goHome = () => dispatchPopToTop('HomeScreen');
 
     const onDone = () => {
         usdtSwapRunner.dismiss();

@@ -235,6 +235,10 @@ const styles = StyleSheet.create({
     noteWarning: {
         color: colors.redLight,
     },
+    /* The swap under way, in the note's place: coloured text, nothing behind it. */
+    noteSwap: {
+        color: colors.usdt.light,
+    },
 
     swapRow: {
         marginTop: SWAP_MARGIN,

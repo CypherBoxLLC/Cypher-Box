@@ -1,5 +1,5 @@
 import BigNumber from "bignumber.js";
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Image, TextInput, TouchableOpacity, View } from "react-native";
 import Ionicons from "react-native-vector-icons/Ionicons";
 
@@ -27,13 +27,14 @@ import {
 } from "@Cypher/services/tron/swapConvert";
 import useAuthStore from "@Cypher/stores/authStore";
 import useUsdtSendStore, { whenUsdtSendStoreReady } from "@Cypher/stores/usdtSendStore";
-import useUsdtSwapStore, { whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
+import useUsdtSwapStore, { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import GradientView from "../GradientView";
 import LinearBorderView from "../StrikeView/LinearBorderView";
 import styles, { CARD_HEIGHT, CARD_WIDTH } from "./styles";
+import { isSwapUnderWay, swapButtonAction, swapNote } from "./swapNote";
 
 /** The illustrative figures on the preview card. Not the user's. */
 const PREVIEW = { balance: '1000', amount: '250', rate: '0.00000899' } as const;
@@ -41,6 +42,11 @@ const PREVIEW = { balance: '1000', amount: '250', rate: '0.00000899' } as const;
 /** When to read the balance again, after a failure and after a success. */
 const RETRY_AFTER_FAILURE_MS = 15_000;
 const REFRESH_AFTER_SUCCESS_MS = 60_000;
+/**
+ * While a swap is under way, and once more after it settles: the USDT it
+ * delivers should show without waiting out a quiet minute.
+ */
+const REFRESH_WHILE_SWAPPING_MS = 20_000;
 
 /**
  * How long after the last keystroke to price the amount.
@@ -167,6 +173,15 @@ export default function UsdtWallet({ preview = false }: Props) {
     const [pair, setPair] = useState<{ rate: string; min: string } | null>(null);
     const [priceFailed, setPriceFailed] = useState(false);
 
+    // The stored swap: it sets the line under the fields, what the Swap button
+    // does, and how often the balance is read. The refs let the balance reader
+    // see the current record without restarting on every change of it.
+    const record = useUsdtSwapStore((state) => state.record);
+    const swapUnderWayRef = useRef(false);
+    swapUnderWayRef.current = isSwapUnderWay(record);
+    const settledRecentlyRef = useRef(false);
+    const readRef = useRef<(() => Promise<void>) | null>(null);
+
     // Read the balance, then keep it fresh. A failed read keeps whatever is on
     // screen and tries again shortly, but it says so: swallowing the reason
     // left the card spinning forever with nothing to tell the user or us which
@@ -178,13 +193,21 @@ export default function UsdtWallet({ preview = false }: Props) {
         setBalance(null);
         setBalanceError(null);
         const read = async () => {
+            // A read asked for early, when a swap settles, replaces the one on
+            // the timer, so there is never more than one chain of reads.
+            if (timer) clearTimeout(timer);
+            timer = undefined;
             let wait = RETRY_AFTER_FAILURE_MS;
             try {
                 const value = await getTronUsdtBalance(address);
                 if (!alive) return;
                 setBalance(value);
                 setBalanceError(null);
-                wait = REFRESH_AFTER_SUCCESS_MS;
+                wait =
+                    swapUnderWayRef.current || settledRecentlyRef.current
+                        ? REFRESH_WHILE_SWAPPING_MS
+                        : REFRESH_AFTER_SUCCESS_MS;
+                settledRecentlyRef.current = false;
             } catch (error) {
                 if (alive) {
                     const why = error instanceof Error && error.message ? error.message : 'Could not read your balance';
@@ -193,12 +216,23 @@ export default function UsdtWallet({ preview = false }: Props) {
             }
             if (alive) timer = setTimeout(read, wait);
         };
+        readRef.current = read;
         void read();
         return () => {
             alive = false;
+            readRef.current = null;
             if (timer) clearTimeout(timer);
         };
     }, [preview, address, reloadKey]);
+
+    // The moment a swap settles, read the balance again, and once more shortly
+    // after in case the chain is a few seconds behind Flashnet.
+    const settledId = record?.phase === 'finished' ? record.id : null;
+    useEffect(() => {
+        if (!settledId) return;
+        settledRecentlyRef.current = true;
+        void readRef.current?.();
+    }, [settledId]);
 
     // Hold the amount still before pricing it.
     useEffect(() => {
@@ -289,6 +323,11 @@ export default function UsdtWallet({ preview = false }: Props) {
 
     const canSwap = !preview && hasAmount && converted !== null && !belowMinimum && !overBalance;
 
+    // The swap under way takes the note's place, and a tap on it follows it.
+    // A warning about the amount being typed wins, since that is what the
+    // user is doing right now and the Swap button is dimmed for it.
+    const swapLine = preview || noteIsWarning ? null : swapNote(record);
+
     // Undefined in preview: the buttons render as shapes that do nothing.
     const onGuide = preview ? undefined : () => dispatchNavigate('UsdtSwapsGuide');
     const onReceive = preview ? undefined : () => dispatchNavigate('UsdtReceive');
@@ -303,18 +342,21 @@ export default function UsdtWallet({ preview = false }: Props) {
               setPriced('');
               setPair(null);
           };
-    // A swap under way, or one that ended but has not been dismissed, is
-    // shown again rather than a new one started: while its deposit could
-    // still land, starting another could pay twice. Waits for the stored swap
-    // to be read back, since that decides which it is.
+    // A swap under way, or one that was not sent, is shown again rather than
+    // a new one started: while its deposit could still land, starting another
+    // could pay twice. A settled swap is dropped first, since history keeps
+    // it and the button should start the swap just typed. Waits for the
+    // stored swap to be read back, since that decides which it is.
     const onSwap = !canSwap
         ? undefined
         : () => {
               void whenUsdtSwapStoreReady().then(() => {
-                  if (useUsdtSwapStore.getState().record) {
+                  const action = swapButtonAction(useUsdtSwapStore.getState().record);
+                  if (action === 'reopen') {
                       dispatchNavigate('UsdtSwapProgress');
                       return;
                   }
+                  if (action === 'clear') usdtSwapRunner.dismiss();
                   dispatchNavigate('UsdtSwapConfirm', {
                       direction,
                       sendAmount: normalized,
@@ -457,9 +499,24 @@ export default function UsdtWallet({ preview = false }: Props) {
                             </TouchableOpacity>
                         </View>
 
-                        <Text style={noteIsWarning ? [styles.note, styles.noteWarning] : styles.note} numberOfLines={1}>
-                            {note}
-                        </Text>
+                        {swapLine ? (
+                            <TouchableOpacity
+                                onPress={() => dispatchNavigate('UsdtSwapProgress')}
+                                accessibilityRole="button"
+                                accessibilityLabel={swapLine.text}
+                            >
+                                <Text
+                                    style={[styles.note, swapLine.warning ? styles.noteWarning : styles.noteSwap]}
+                                    numberOfLines={1}
+                                >
+                                    {swapLine.text}
+                                </Text>
+                            </TouchableOpacity>
+                        ) : (
+                            <Text style={noteIsWarning ? [styles.note, styles.noteWarning] : styles.note} numberOfLines={1}>
+                                {note}
+                            </Text>
+                        )}
 
                         <View style={styles.swapRow}>
                             <ActionButton label="Swap" onPress={onSwap} dimmed={!canSwap && !preview} />
