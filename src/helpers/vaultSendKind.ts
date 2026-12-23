@@ -10,7 +10,7 @@ import loc from '../../loc';
  * also passes the scanned address as `to` (and `autoSelected`): a send, not a
  * top-up to CoinOS.
  */
-export type VaultSendKind = 'consolidate' | 'move_to_cold' | 'move_to_hot' | 'top_up' | 'send';
+export type VaultSendKind = 'consolidate' | 'move_to_cold' | 'move_to_hot' | 'top_up' | 'send' | 'sell_usdt';
 
 export function vaultSendKind(p: {
     isBatch?: boolean;
@@ -22,7 +22,10 @@ export function vaultSendKind(p: {
     toArk?: string | null;
     /** the Home scan picked the capsules (and the address in `to`) */
     autoSelected?: boolean;
+    /** a USDT sale: `to` is Flashnet's deposit address and the amount is the quote's, to the satoshi */
+    sale?: boolean;
 }): VaultSendKind {
+    if (p.sale) return 'sell_usdt';
     if (p.isBatch) return 'consolidate';
     if (p.vaultSend) return p.vaultTab ? 'move_to_hot' : 'move_to_cold';
     if (p.autoSelected) return 'send';
@@ -52,6 +55,8 @@ export function reviewLabels(kind: VaultSendKind): { title: string; amount: stri
             return { title: t.move_to_cold_vault, amount: t.transfer_amount };
         case 'top_up':
             return { title: t.topup_transaction, amount: t.topup_amount };
+        case 'sell_usdt':
+            return { title: t.sell_usdt_title, amount: t.sell_usdt_amount };
         default:
             return { title: t.construct_transaction, amount: t.recipient_will_get };
     }
@@ -72,6 +77,7 @@ export function confirmLabels(kind: VaultSendKind, o: { vaultTab?: boolean; toCo
             kind === 'consolidate' ? ct.amount_to_batch
             : kind === 'move_to_cold' || kind === 'move_to_hot' ? ct.transfer_amount
             : kind === 'top_up' ? c.top_up_amount
+            : kind === 'sell_usdt' ? loc.cypherbox.vault.cold_storage.sell_usdt_amount
             : c.recipient_will_get,
         from: ownVault,
         toTitle: kind === 'top_up' && o.toCoinos ? c.to_coinos_bitcoin_address : c.to_colon,
@@ -79,6 +85,7 @@ export function confirmLabels(kind: VaultSendKind, o: { vaultTab?: boolean; toCo
             kind === 'consolidate' ? ownVault
             : kind === 'move_to_cold' ? c.cold_vault_address_label
             : kind === 'move_to_hot' ? c.hot_vault_address_label
+            : kind === 'sell_usdt' ? c.swap_deposit_address_label
             : c.bitcoin_address_label,
     };
 }

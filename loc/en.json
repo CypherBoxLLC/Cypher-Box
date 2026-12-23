@@ -1494,6 +1494,7 @@
         "hot_vault_address_label": "Hot Vault address: ",
         "cold_vault_address_label": "Cold Vault address: ",
         "bitcoin_address_label": "Bitcoin Address: ",
+        "swap_deposit_address_label": "Swap deposit address: ",
         "lightning_account": "Lightning Account",
         "my_coinos_lightning_account": "My Coinos Lightning Account",
         "i_verified_address": "I verified this address",
@@ -2709,6 +2710,8 @@
         "show_all_capsules": "Show all {count} capsules",
         "capsules_beyond_need": "All {count} capsules you ticked will be spent, though {needed} would cover this amount. Spending the others adds {fee} sats to the network fee.",
         "total": "Total: {amount}",
+        "sell_usdt_title": "Sell bitcoin for USDT",
+        "sell_usdt_amount": "Bitcoin sent to the swap:",
         "batched_capsule_size": "Batched capsule size: ",
         "transfer_amount": "Transfer amount",
         "topup_amount": "Top-up amount",
@@ -4052,6 +4055,23 @@
           "wrong_reply": "That isn't your Cold Vault's reply to this signing. Scan this phone's code on the Cold Vault again, then scan what it shows.",
           "cannot_sign": "This transaction can't be signed with verification by this key. Sign it without verification: turn off Verify my signing phone on the Cold Vault."
         }
+      }
+    },
+    "usdt_swap": {
+      "capsules": {
+        "title": "Choose capsules",
+        "intro": "Tick the capsules in your {vault} that pay this sale.",
+        "sends": "Bitcoin to send: {sats} sats",
+        "receives": "You receive about {usdt} USDT",
+        "loading": "Reading the capsules in your {vault}...",
+        "empty": "Your {vault} has no capsules to spend.",
+        "unreadable": "Could not read the capsules in your {vault}. Check your connection and try again.",
+        "too_little": "Your {vault} holds {have} sats in all. This sale needs {need} sats.",
+        "frozen_hidden": "Frozen capsules, not shown: {count}",
+        "check_again": "Check again",
+        "none_ticked": "Nothing ticked yet.",
+        "missing": "Still missing: {sats} sats",
+        "covered": "Covered. What is left after the network fee returns to your {vault} as change."
       }
     }
   }

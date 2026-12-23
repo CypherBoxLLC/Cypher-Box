@@ -304,7 +304,7 @@ export default function ColdStorage({ route, navigation }: Props) {
     );
     const listedCapsules = shownCapsules && !showAllCapsules && shownCapsules.length > COLLAPSED_CAPSULES + 2 ? shownCapsules.slice(0, COLLAPSED_CAPSULES) : shownCapsules;
     // by flow and in the app's language (the `title` param is an English flag)
-    const sendKind = vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike, toArk, autoSelected });
+    const sendKind = vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike, toArk, autoSelected, sale: exactSats !== null && exactSats !== undefined });
     const labels = reviewLabels(sendKind);
 
     useEffect(() => {
@@ -687,6 +687,8 @@ export default function ColdStorage({ route, navigation }: Props) {
             toArk,
             autoSelected,
             vaultSend,
+            // a USDT sale, for the confirm screen's labels (vaultSendKind)
+            exactSats,
             capsuleTotal,
             isBatch,
             fee: new BigNumber(fee).dividedBy(100000000).toNumber(),
@@ -1385,14 +1387,39 @@ export default function ColdStorage({ route, navigation }: Props) {
                                         : selectedItem == 3
                                           ? (toArk || '')
                                           : (to || '');
+                                    const copyAddress = () => {
+                                      if (!fullAddr) return;
+                                      Clipboard.setString(fullAddr);
+                                      SimpleToast.show(loc.cypherbox.vault.cold_storage.address_copied, SimpleToast.SHORT);
+                                    };
+                                    if (vaultSend) {
+                                      // A move or a USDT sale: the destination is fixed, so it
+                                      // gets the same "To:" heading a consolidation has, with
+                                      // what the address is and the whole of it, rather than an
+                                      // unlabelled 11pt line under the amount.
+                                      const c = loc.cypherbox.payments.common;
+                                      const what = sendKind === 'sell_usdt'
+                                        ? c.swap_deposit_address_label
+                                        : vaultTab ? c.hot_vault_address_label : c.cold_vault_address_label;
+                                      return (
+                                        <View style={{ marginTop: 12 }}>
+                                          <Text bold style={{ fontSize: 18 }}>{loc.cypherbox.vault.cold_storage.to}</Text>
+                                          <Text style={{ fontSize: 12, color: '#AAAAAA', marginTop: 4 }}>{what.trim().replace(/:$/, '')}</Text>
+                                          <TouchableOpacity activeOpacity={0.6} onPress={copyAddress} style={{ marginTop: 4 }}>
+                                            <Text style={[{ fontSize: 14, color: sendKind === 'sell_usdt' ? colors.usdt.light : vaultTab ? colors.green : colors.coldGreen }, rtl.ltrText]}>
+                                              {fullAddr}
+                                            </Text>
+                                            {!!fullAddr &&
+                                              <Text style={{ fontSize: 10, color: '#888', marginTop: 3, alignSelf: 'flex-end', textDecorationLine: 'underline' }}>{loc.cypherbox.vault.cold_storage.copy}</Text>
+                                            }
+                                          </TouchableOpacity>
+                                        </View>
+                                      );
+                                    }
                                     return (
                                       <TouchableOpacity
                                         activeOpacity={0.6}
-                                        onPress={() => {
-                                          if (!fullAddr) return;
-                                          Clipboard.setString(fullAddr);
-                                          SimpleToast.show(loc.cypherbox.vault.cold_storage.address_copied, SimpleToast.SHORT);
-                                        }}
+                                        onPress={copyAddress}
                                         // Stack the address over the copy link instead of
                                         // sharing a row. A P2TR (bc1p, 62-char) boarding
                                         // address competing with the copy link for row width
@@ -1400,8 +1427,8 @@ export default function ColdStorage({ route, navigation }: Props) {
                                         // Full-width address wraps to ~2 lines; copy sits below.
                                         style={{ marginTop: 4 }}
                                       >
-                                        <Text style={{ fontSize: 11, color: vaultSend ? (vaultTab ? colors.green : colors.coldGreen) : '#888' }}>
-                                          {vaultSend ? loc.formatString(loc.cypherbox.vault.cold_storage.vault_address, { address: shortenAddress(to) }) : shortenAddress(fullAddr)}
+                                        <Text style={{ fontSize: 11, color: '#888' }}>
+                                          {shortenAddress(fullAddr)}
                                         </Text>
                                         {!!fullAddr &&
                                           <Text style={{ fontSize: 10, color: '#888', marginTop: 3, alignSelf: 'flex-end', textDecorationLine: 'underline' }}>{loc.cypherbox.vault.cold_storage.copy}</Text>

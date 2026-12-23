@@ -15,18 +15,16 @@ import loc from "../../../loc";
 
 
 const HotStorageVault = ({ _, route }: any) => {
-    const { wallet, matchedRate, currency, to = null, toStrike = null, sale = null } = useRoute().params as { wallet: any, matchedRate: string, currency: string, to: null | string, toStrike: null | string, sale: any };
+    const { wallet, matchedRate, currency, to = null, toStrike = null } = useRoute().params as { wallet: any, matchedRate: string, currency: string, to: null | string, toStrike: null | string };
     const [selectedTab, setSelectedTab] = useState(0);
     const [utxo, setUtxo] = useState(null);
     const { vaultTab } = useAuthStore();
 
     useEffect(() => {
-        // A sale lands here to pick the coins that pay it, so it opens on the
-        // capsules tab the same way a pending send does.
-        if (to || toStrike || sale) {
+        if (to || toStrike) {
             setSelectedTab(1)
         }
-    }, [to, toStrike, sale])
+    }, [to, toStrike])
 
 
     const onChangeSelectedTab = useCallback((id: number) => {
@@ -39,7 +37,7 @@ const HotStorageVault = ({ _, route }: any) => {
             case 0:
                 return <Vault wallet={wallet} matchedRate={matchedRate} setSelectedTab={setSelectedTab} />;
             case 1:
-                return <Capsules wallet={wallet} currency={currency} matchedRate={matchedRate} to={to} toStrike={toStrike} vaultTab={vaultTab} sale={sale} />;
+                return <Capsules wallet={wallet} currency={currency} matchedRate={matchedRate} to={to} toStrike={toStrike} vaultTab={vaultTab} />;
             case 2:
                 return <History wallet={wallet} matchedRate={matchedRate} vaultTab={vaultTab} />;
             case 3:
@@ -47,7 +45,7 @@ const HotStorageVault = ({ _, route }: any) => {
             default:
                 return <Vault wallet={wallet} matchedRate={matchedRate} setSelectedTab={setSelectedTab} />;
         }
-    }, [selectedTab, vaultTab, wallet, matchedRate, to, toStrike, sale]);
+    }, [selectedTab, vaultTab, wallet, matchedRate, to, toStrike]);
 
     return (
         <ScreenLayout

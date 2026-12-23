@@ -238,3 +238,23 @@ describe('the confirm screen in Arabic', () => {
         expect(src).toMatch(/\{ltr\('\+' \+ moreCapsules\)\}/);
     });
 });
+
+describe('a USDT sale from a vault', () => {
+    // UsdtSwapCapsules reaches the review with the vault send's params plus exactSats
+    const SALE = { vaultSend: true, vaultTab: false, to: 'bc1qflashnetdeposit', sale: true };
+
+    it('is its own flow, not a move, whichever vault pays it', () => {
+        expect(vaultSendKind(SALE)).toBe('sell_usdt');
+        expect(vaultSendKind({ ...SALE, vaultTab: true })).toBe('sell_usdt');
+        expect(vaultSendKind({ ...SALE, sale: false })).toBe('move_to_cold');
+    });
+
+    it('is titled as a sale on the review and confirm screens', () => {
+        expect(reviewLabels('sell_usdt')).toEqual({ title: cs.sell_usdt_title, amount: cs.sell_usdt_amount });
+        const labels = confirmLabels('sell_usdt', { vaultTab: true });
+        expect(labels.amount).toBe(cs.sell_usdt_amount);
+        expect(labels.from).toBe(common.cold_vault_address_label);
+        expect(labels.to).toBe(common.swap_deposit_address_label);
+        expect(offersChangeSweep('sell_usdt')).toBe(true);
+    });
+});
