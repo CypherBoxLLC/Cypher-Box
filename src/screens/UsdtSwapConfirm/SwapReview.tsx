@@ -24,6 +24,7 @@ import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import { invoiceForSwapPayout, isLightningPayoutWallet } from "./lightningPayout";
+import type { VaultSale } from "../UsdtSwapCapsules/coverage";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
 import WalletPicker, { WALLET_LABEL, type SwapWallet, useAvailableSwapWallets } from "./WalletPicker";
 import styles, { review } from "./styles";
@@ -181,21 +182,18 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                     .shiftedBy(8)
                     .integerValue(BigNumber.ROUND_CEIL)
                     .toNumber();
-                // Into the vault's own send, which is the only thing that
-                // spends coins: it takes the capsule selection, prices the
-                // miner fee, routes change and broadcasts. The amount is
-                // carried as exact sats so nothing re-derives it from a rate.
-                navigation.push('HotStorageVault', {
-                    wallet: vaultWallet,
-                    currency: 'USD',
-                    matchedRate: new BigNumber(prepared.settleAmount).dividedBy(prepared.depositAmount).toFixed(2),
-                    sale: {
-                        depositAddress: prepared.depositAddress,
-                        depositSats,
-                        settleUsd: prepared.settleAmount,
-                        usdPerBtc: new BigNumber(prepared.settleAmount).dividedBy(prepared.depositAmount).toFixed(2),
-                    },
-                });
+                // On to the swap's own capsule picker, which stays in this
+                // flow: it lists the vault's capsules, checks they cover the
+                // deposit, and hands the selection to the vault's send, the
+                // only thing that spends coins. The amount is carried as exact
+                // sats so nothing re-derives it from a rate.
+                const sale: VaultSale = {
+                    depositAddress: prepared.depositAddress,
+                    depositSats,
+                    settleUsd: prepared.settleAmount,
+                    usdPerBtc: new BigNumber(prepared.settleAmount).dividedBy(prepared.depositAmount).toFixed(2),
+                };
+                navigation.push('UsdtSwapCapsules', { vault: wallet, sale, currency: 'USD' });
             } catch (error) {
                 setProblem(
                     error instanceof Error && error.message
