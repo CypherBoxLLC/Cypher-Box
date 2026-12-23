@@ -304,7 +304,7 @@ export default function ColdStorage({ route, navigation }: Props) {
     );
     const listedCapsules = shownCapsules && !showAllCapsules && shownCapsules.length > COLLAPSED_CAPSULES + 2 ? shownCapsules.slice(0, COLLAPSED_CAPSULES) : shownCapsules;
     // by flow and in the app's language (the `title` param is an English flag)
-    const sendKind = vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike, toArk, autoSelected });
+    const sendKind = vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike, toArk, autoSelected, sale: exactSats !== null && exactSats !== undefined });
     const labels = reviewLabels(sendKind);
 
     useEffect(() => {
@@ -687,6 +687,8 @@ export default function ColdStorage({ route, navigation }: Props) {
             toArk,
             autoSelected,
             vaultSend,
+            // a USDT sale, for the confirm screen's labels (vaultSendKind)
+            exactSats,
             capsuleTotal,
             isBatch,
             fee: new BigNumber(fee).dividedBy(100000000).toNumber(),
@@ -1401,7 +1403,7 @@ export default function ColdStorage({ route, navigation }: Props) {
                                         style={{ marginTop: 4 }}
                                       >
                                         <Text style={{ fontSize: 11, color: vaultSend ? (vaultTab ? colors.green : colors.coldGreen) : '#888' }}>
-                                          {vaultSend ? loc.formatString(loc.cypherbox.vault.cold_storage.vault_address, { address: shortenAddress(to) }) : shortenAddress(fullAddr)}
+                                          {vaultSend && sendKind !== 'sell_usdt' ? loc.formatString(loc.cypherbox.vault.cold_storage.vault_address, { address: shortenAddress(to) }) : shortenAddress(fullAddr)}
                                         </Text>
                                         {!!fullAddr &&
                                           <Text style={{ fontSize: 10, color: '#888', marginTop: 3, alignSelf: 'flex-end', textDecorationLine: 'underline' }}>{loc.cypherbox.vault.cold_storage.copy}</Text>

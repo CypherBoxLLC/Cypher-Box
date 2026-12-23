@@ -39,7 +39,7 @@ export default function ConfirmTransction({ route }: Props) {
     // by flow: a consolidation here is from and to Hot Vault addresses, a move goes
     // to the Cold Vault. `to` is the CoinOS deposit address even when the top-up
     // went to Strike or Bark.
-    const labels = confirmLabels(vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike: data?.toStrike, toArk: data?.toArk, autoSelected: data?.autoSelected }), {
+    const labels = confirmLabels(vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike: data?.toStrike, toArk: data?.toArk, autoSelected: data?.autoSelected, sale: data?.exactSats !== null && data?.exactSats !== undefined }), {
         vaultTab,
         toCoinos: !!to && data?.destinationAddress === to,
     });
