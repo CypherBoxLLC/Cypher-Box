@@ -125,7 +125,10 @@ export default function UsdtSwapCapsules() {
         const total = (capsuleTotal / 100_000_000).toFixed(8);
         // Into the vault's own send, which is the only thing that spends
         // coins. The amount rides as exact sats so nothing re-derives it from
-        // a rate, and the deposit address is the destination.
+        // a rate, and the deposit address is the destination. No `title`: that
+        // flag makes the review ask for the address to be checked on a signing
+        // device, which a Hot Vault has not got and a Flashnet address cannot
+        // be checked on anyway.
         dispatchNavigate('ColdStorage', {
             wallet,
             currency,
@@ -142,7 +145,6 @@ export default function UsdtSwapCapsules() {
             to: sale.depositAddress,
             exactSats: sale.depositSats,
             vaultSend: true,
-            title: 'Sell bitcoin for USDT Tron',
         });
     };
 
