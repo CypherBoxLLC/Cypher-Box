@@ -85,6 +85,14 @@ describe('describeUsdtSwap for a sale', () => {
         expect(refunded.detail).not.toMatch(/Bark/);
     });
 
+    it('names the Hot or Cold Vault when one of them paid, in every step', () => {
+        const hot = describeUsdtSwap(sale({ sale: { source: 'hot', rail: 'onchain', depositSats: 23000, amountBtc: '0.00023', feeSats: 612, sendId: 'f'.repeat(64) } }));
+        expect(hot.steps?.[0].label).toBe('Bitcoin sent from Hot Vault');
+        expect(hot.title).toBe('Bitcoin sent, waiting for confirmation');
+        const cold = describeUsdtSwap(sale({ sale: { source: 'cold', rail: 'onchain', depositSats: 23000, amountBtc: '0.00023', feeSats: null, sendId: 'f'.repeat(64) } }, { status: 'refunding' }));
+        expect(cold.detail).toContain('Cold Vault');
+    });
+
     it('waits for Flashnet in on-chain terms, and in Lightning terms over Lightning', () => {
         expect(describeUsdtSwap(sale()).detail).toMatch(/bitcoin network/);
         const lightning = sale({ sale: { ...sale().sale!, rail: 'lightning' } });

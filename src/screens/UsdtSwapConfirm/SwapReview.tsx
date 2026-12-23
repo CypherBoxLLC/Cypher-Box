@@ -9,6 +9,7 @@ import { getTronConversionTerms, type TronConversionTerms } from "@Cypher/api/fl
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
 import { RECOMMENDED_SWAP_USDT, USDT_ASSET_LABEL } from "@Cypher/services/tron/constants";
 import { prepareBitcoinSale } from "@Cypher/services/tron/sellConversion";
+import { bookVaultSale } from "@Cypher/services/tron/vaultSale";
 import {
     type SaleSourceBalance,
     knownLightningRefundTarget,
@@ -29,7 +30,7 @@ import {
     sendAssetOf,
 } from "@Cypher/services/tron/swapConvert";
 import useAuthStore from "@Cypher/stores/authStore";
-import useUsdtSwapStore from "@Cypher/stores/usdtSwapStore";
+import useUsdtSwapStore, { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
@@ -227,6 +228,14 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             setGettingInvoice(true);
             setProblem(null);
             try {
+                // The runner takes the sale once the vault has broadcast, and
+                // it holds one swap at a time. Better to say so now than after
+                // the coins are out.
+                await whenUsdtSwapStoreReady();
+                if (!usdtSwapRunner.canStart()) {
+                    setProblem('A swap is already under way. Open it from the USDT card and let it finish first.');
+                    return;
+                }
                 const vaultIds = { hot: walletID, cold: coldStorageWalletID };
                 const vaultWallet = findVaultWallet(wallet, wallets || [], vaultIds);
                 if (!vaultWallet) {
@@ -255,6 +264,14 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                     settleUsd: prepared.settleAmount,
                     usdPerBtc: new BigNumber(prepared.settleAmount).dividedBy(prepared.depositAmount).toFixed(2),
                 };
+                // Booked for the confirm screen that broadcasts: it hands the
+                // sale to the runner with the transaction id, and the
+                // progress screen takes over from there.
+                bookVaultSale({
+                    prepared,
+                    source: wallet,
+                    request: { usdtAmount: prepared.settleAmount, destination: account.address },
+                });
                 navigation.push('UsdtSwapCapsules', { vault: wallet, sale, currency: 'USD' });
             } catch (error) {
                 setProblem(

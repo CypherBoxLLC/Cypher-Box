@@ -7,6 +7,7 @@
  * knows: an unconfirmed deposit is never described as not sent.
  */
 
+import type { BitcoinSaleSource } from './sellSource';
 import BigNumber from 'bignumber.js';
 
 import {
@@ -290,10 +291,19 @@ function following(record: UsdtSwapRecord, usdt: string, onchain: boolean): Usdt
 /** Whether the record sells bitcoin for USDT rather than depositing USDT. */
 export const isSaleRecord = (record: UsdtSwapRecord): boolean => !!record.sale;
 
-/** The wallet a sale pays from, as the screens name it: "Bark Vault" or "Strike account". */
-export function saleSourceName(source: 'ark' | 'strike' | undefined): string {
+/** The wallet a sale pays from, as the screens name it: the Bark, Hot or Cold Vault, or a Strike account. */
+export function saleSourceName(source: BitcoinSaleSource | undefined): string {
     const t = loc.cypherbox.usdt_sale;
-    return source === 'strike' ? t.wallet_strike : t.wallet_bark;
+    switch (source) {
+        case 'strike':
+            return t.wallet_strike;
+        case 'hot':
+            return t.wallet_hot;
+        case 'cold':
+            return t.wallet_cold;
+        default:
+            return t.wallet_bark;
+    }
 }
 
 /** The USDT a sale delivers: Flashnet's figure once it has one, the quote's until then. */
@@ -376,7 +386,14 @@ function saleFollowing(record: UsdtSwapRecord): UsdtSwapView {
     });
     switch (status) {
         case 'awaiting_deposit':
-            return working(t.awaiting_title, fmt(onchain ? t.awaiting_onchain_detail : t.awaiting_lightning_detail, { sats }), 1);
+            // On chain the transaction is out and needs confirmations before
+            // Flashnet acts, which is what the user is waiting on, so the
+            // title says that rather than naming Flashnet.
+            return working(
+                onchain ? t.awaiting_onchain_title : t.awaiting_title,
+                fmt(onchain ? t.awaiting_onchain_detail : t.awaiting_lightning_detail, { sats }),
+                1,
+            );
         case 'confirming':
             return working(t.confirming_title, t.confirming_detail, 1);
         case 'processing':

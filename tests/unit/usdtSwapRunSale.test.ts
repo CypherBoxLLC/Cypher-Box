@@ -26,6 +26,7 @@ import {
     toStoredOrder,
     type UsdtSaleStart,
     type UsdtSwapRecord,
+    type UsdtVaultSaleStart,
     type UsdtSwapRecordStore,
     type UsdtSwapRunnerDeps,
 } from '../../src/services/tron/swapRun';
@@ -406,6 +407,69 @@ describe('resuming a sale after a restart', () => {
         await flush();
         expect(deps.readOrder).not.toHaveBeenCalled();
         expect(store.get()!.phase).toBe('not_sent');
+    });
+});
+
+describe('a sale the Hot or Cold Vault paid through its own send', () => {
+    const vaultInput = (over: Partial<UsdtVaultSaleStart> = {}): UsdtVaultSaleStart => ({
+        prepared,
+        source: 'hot',
+        txID: 'f'.repeat(64),
+        feeSats: 612,
+        request: { usdtAmount: '7.87', destination: TRON_ADDRESS },
+        ...over,
+    });
+
+    it('is written down at following, with the transaction as the deposit id, and followed at once', async () => {
+        const store = memoryStore();
+        const follow = deferred<ChainSwapPollResult>();
+        const deps = scriptedDeps({ follow: jest.fn(() => follow.promise) });
+        const runner = createUsdtSwapRunner(store, deps);
+
+        runner.startVaultSale(vaultInput());
+
+        const record = store.get()!;
+        expect(record.phase).toBe('following');
+        expect(record.order.depositTxId).toBe('f'.repeat(64));
+        expect(record.sale).toEqual({
+            source: 'hot',
+            rail: 'onchain',
+            depositSats: 20000,
+            amountBtc: '0.0002',
+            feeSats: 612,
+            sendId: 'f'.repeat(64),
+        });
+        expect(record.quote.settleAmount).toBe('7.87');
+        // Nothing is paid by the runner: the vault already did.
+        expect(deps.payArkSale).not.toHaveBeenCalled();
+        expect(deps.payStrikeSale).not.toHaveBeenCalled();
+        expect(deps.follow).toHaveBeenCalledTimes(1);
+        expect(deps.follow.mock.calls[0][0].depositTxId).toBe('f'.repeat(64));
+        expect(runner.canStart()).toBe(false);
+
+        follow.resolve(settled(order));
+        await flush();
+        expect(store.get()!.phase).toBe('finished');
+        expect(store.get()!.order.status).toBe('settled');
+    });
+
+    it('refuses while another swap is under way', () => {
+        const store = memoryStore(followingSale());
+        const runner = createUsdtSwapRunner(store, scriptedDeps({ follow: jest.fn(() => new Promise(() => undefined)) }));
+        expect(() => runner.startVaultSale(vaultInput({ source: 'cold' }))).toThrow(/already under way/);
+    });
+
+    it('is followed again after a restart, since the send id is on record', async () => {
+        const store = memoryStore();
+        const deps = scriptedDeps({ follow: jest.fn(() => new Promise(() => undefined)) });
+        createUsdtSwapRunner(store, deps).startVaultSale(vaultInput({ source: 'cold' }));
+        await flush();
+
+        const later = scriptedDeps({ follow: jest.fn(() => new Promise(() => undefined)) });
+        createUsdtSwapRunner(memoryStore(store.get()), later).resume();
+        await flush();
+        expect(later.readOrder).not.toHaveBeenCalled();
+        expect(later.follow).toHaveBeenCalledTimes(1);
     });
 });
 

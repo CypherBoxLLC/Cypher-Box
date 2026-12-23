@@ -1,3 +1,4 @@
+import type { BitcoinSaleSource } from "@Cypher/services/tron/sellSource";
 import React from "react";
 
 import type { SwapDirection } from "@Cypher/services/tron/swapConvert";
@@ -17,7 +18,7 @@ interface Props {
             receiveAmount?: string;
             rate?: string | null;
             /* From SwapReview, selling: the wallet that pays the bitcoin. */
-            saleSource?: 'ark' | 'strike';
+            saleSource?: BitcoinSaleSource;
             /* From the amount and destination screens: a pasted destination. */
             amount?: string;
             destination?: string;

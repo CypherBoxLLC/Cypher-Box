@@ -18,6 +18,7 @@
  * decimal strings; formatting is the screen's job.
  */
 
+import type { BitcoinSaleSource } from './sellSource';
 import { USDT_DECIMALS } from './constants';
 import { unitsToDecimal } from './contract';
 import type { TronUsdtTransfer } from '../../api/tronAPIs';
@@ -44,8 +45,8 @@ export type UsdtSwapLogEntry = {
      * `settleTxId` the Tron transfer that delivered the USDT.
      */
     readonly sale?: {
-        /** The wallet the bitcoin left: the Bark Vault or a Strike account. */
-        readonly source: 'ark' | 'strike';
+        /** The wallet the bitcoin left: the Bark, Hot or Cold Vault, or a Strike account. */
+        readonly source: BitcoinSaleSource;
         readonly btcAmount: string;
         readonly settleTxId?: string;
     };

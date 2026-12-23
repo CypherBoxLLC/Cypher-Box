@@ -33,7 +33,8 @@ import { colors } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import GradientView from "../GradientView";
 import LinearBorderView from "../StrikeView/LinearBorderView";
-import styles, { CARD_HEIGHT, CARD_WIDTH } from "./styles";
+import PulseFrame from "./PulseFrame";
+import styles, { CARD_HEIGHT, CARD_RADIUS, CARD_WIDTH } from "./styles";
 import { isSwapUnderWay, swapButtonAction, swapNote } from "./swapNote";
 
 /** The illustrative figures on the preview card. Not the user's. */
@@ -177,8 +178,9 @@ export default function UsdtWallet({ preview = false }: Props) {
     // does, and how often the balance is read. The refs let the balance reader
     // see the current record without restarting on every change of it.
     const record = useUsdtSwapStore((state) => state.record);
+    const swapUnderWay = isSwapUnderWay(record);
     const swapUnderWayRef = useRef(false);
-    swapUnderWayRef.current = isSwapUnderWay(record);
+    swapUnderWayRef.current = swapUnderWay;
     const settledRecentlyRef = useRef(false);
     const readRef = useRef<(() => Promise<void>) | null>(null);
 
@@ -523,6 +525,9 @@ export default function UsdtWallet({ preview = false }: Props) {
                         </View>
                     </View>
                 </LinearBorderView>
+                {/* Breathes around the card while a swap is under way, so a
+                    swap left on its progress screen is not out of sight. */}
+                {swapUnderWay && !preview && <PulseFrame height={CARD_HEIGHT} width={CARD_WIDTH} radius={CARD_RADIUS} />}
             </View>
         </View>
     );

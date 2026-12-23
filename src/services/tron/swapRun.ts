@@ -28,6 +28,7 @@ import type { ArkSendResult } from '../ark/send';
 import type { PreparedBitcoinSale } from './sellConversion';
 import {
     type ArkDepositRail,
+    type BitcoinSaleSource,
     type RunnerSaleSource,
     isSalePaymentPending,
     payBitcoinSaleFromArk,
@@ -74,7 +75,7 @@ export type StoredSwapOrder = Omit<ChainSwapOrder, 'createdAt' | 'expiresAt' | '
 export type UsdtSwapTransfer = { readonly txID: string; readonly expirationMs: number };
 
 /**
- * A sale of bitcoin from the Bark Vault, as the record keeps it.
+ * A sale of bitcoin, as the record keeps it.
  *
  * Present only on a swap that sells bitcoin for USDT; its absence means the
  * record is a USDT deposit as before, so swaps stored by earlier builds read
@@ -82,8 +83,12 @@ export type UsdtSwapTransfer = { readonly txID: string; readonly expirationMs: n
  * USDT, the reverse of a deposit.
  */
 export type UsdtSaleDetails = {
-    /** The wallet that pays: the Bark Vault through the Ark send, or a Strike account through its Lightning rail. */
-    readonly source: RunnerSaleSource;
+    /**
+     * The wallet that pays: the Bark Vault through the Ark send, a Strike
+     * account through its Lightning rail, or the Hot or Cold Vault through its
+     * own send screens, which hand the sale over once the transaction is out.
+     */
+    readonly source: BitcoinSaleSource;
     /** How the Bark Vault paid: a BOLT11 invoice, or a bitcoin address. */
     readonly rail: ArkDepositRail;
     /** Exactly what Flashnet was to receive, in sats. */
@@ -207,6 +212,17 @@ export type UsdtSaleStart = {
     readonly request: UsdtSwapRecord['request'];
 };
 
+/** A sale the Hot or Cold Vault has already paid through its own send. */
+export type UsdtVaultSaleStart = {
+    readonly prepared: PreparedBitcoinSale;
+    readonly source: Extract<BitcoinSaleSource, 'hot' | 'cold'>;
+    /** The transaction that pays the deposit, as broadcast. */
+    readonly txID: string;
+    /** The miner fee it paid, in sats, when known. */
+    readonly feeSats: number | null;
+    readonly request: UsdtSwapRecord['request'];
+};
+
 export type UsdtSwapRunner = {
     /** Whether a new swap may start: not while a deposit could still land, or an order is being followed. */
     canStart(): boolean;
@@ -222,6 +238,13 @@ export type UsdtSwapRunner = {
      * order.
      */
     startSale(input: UsdtSaleStart): void;
+    /**
+     * Record a sale the Hot or Cold Vault has just paid through its own send,
+     * and follow its order. The vault send broadcast the deposit before the
+     * runner heard of it, so the record starts at "following", with the
+     * transaction as the deposit id. Throws when a swap is already under way.
+     */
+    startVaultSale(input: UsdtVaultSaleStart): void;
     /** Carry on with the recorded swap: settle an interrupted send, or follow the order. */
     resume(): void;
     /**
@@ -235,14 +258,16 @@ export type UsdtSwapRunner = {
 const NOTHING_MOVED = 'The deposit did not go out, so no USDT moved.';
 
 /** The wallet a sale pays from, as its messages name it. */
-const saleWallet = (source: RunnerSaleSource): string => (source === 'strike' ? 'Strike account' : 'Bark Vault');
+const saleWallet = (source: BitcoinSaleSource): string =>
+    source === 'strike' ? 'Strike account' : source === 'hot' ? 'Hot Vault' : source === 'cold' ? 'Cold Vault' : 'Bark Vault';
 
-const unknownCode = (source: RunnerSaleSource): string => (source === 'strike' ? 'STRIKE_SEND_UNKNOWN' : 'ARK_SEND_UNKNOWN');
+const unknownCode = (source: BitcoinSaleSource): string =>
+    source === 'strike' ? 'STRIKE_SEND_UNKNOWN' : source === 'ark' ? 'ARK_SEND_UNKNOWN' : 'VAULT_SEND_UNKNOWN';
 
-const saleUnconfirmed = (source: RunnerSaleSource): string =>
+const saleUnconfirmed = (source: BitcoinSaleSource): string =>
     `Could not confirm whether your ${saleWallet(source)} paid this swap. It may have, so do not sell this bitcoin again until this is settled. Check again once you are online.`;
 
-const saleNotSeen = (source: RunnerSaleSource): string =>
+const saleNotSeen = (source: BitcoinSaleSource): string =>
     `Flashnet did not receive bitcoin for this swap while the quote held. If your ${saleWallet(source)} balance went down, the swap may still complete at Flashnet later: keep the reference.`;
 
 const UNCONFIRMED =
@@ -568,6 +593,42 @@ export function createUsdtSwapRunner(
                 },
             });
             runToEnd(id, () => sendSale(id, input));
+        },
+
+        startVaultSale(input) {
+            if (!canStart()) {
+                throw new Error('A swap is already under way');
+            }
+            const { prepared, request, txID } = input;
+            const now = deps.now();
+            const id = prepared.quote.id;
+            store.set({
+                id,
+                phase: 'following',
+                startedAtMs: now,
+                updatedAtMs: now,
+                request,
+                quote: {
+                    depositAmount: prepared.quote.depositAmount,
+                    settleAmount: prepared.quote.settleAmount,
+                    settleAmountIsFirm: prepared.quote.settleAmountIsFirm !== false,
+                    minSettleAmount: prepared.quote.minSettleAmount ?? null,
+                },
+                // The transaction is the deposit, and the stall clock starts
+                // at its broadcast, as sendSale's does at the wallet's answer.
+                order: { ...toStoredOrder(prepared.order), depositTxId: txID, statusChangedAtMs: now },
+                transfers: [],
+                stall: 'none',
+                sale: {
+                    source: input.source,
+                    rail: railOfSale(prepared),
+                    depositSats: prepared.depositSats,
+                    amountBtc: prepared.depositAmount,
+                    feeSats: input.feeSats,
+                    sendId: txID,
+                },
+            });
+            void follow(id).catch(() => undefined);
         },
 
         resume() {
