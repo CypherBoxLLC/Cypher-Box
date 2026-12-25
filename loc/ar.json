@@ -3131,6 +3131,12 @@
       "strike_api": {
         "authorization_expired": "انتهت صلاحية التفويض. يرجى تسجيل الدخول مرة أخرى للمتابعة",
         "not_logged_in": "لم يتم تسجيل الدخول إلى Strike. يرجى تسجيل الدخول إلى Strike أولًا.",
+        "pay_balance_too_low": "يقول Strike إن رصيد البيتكوين لديك لا يغطي هذه الدفعة ورسومها. أدخل مبلغًا أصغر.",
+        "pay_amount_too_low": "لن يرسل Strike دفعة بهذا الصغر. أدخل مبلغًا أكبر.",
+        "pay_amount_too_high": "لن يرسل Strike دفعة بهذا الكبر من حسابك. أدخل مبلغًا أصغر.",
+        "pay_no_route": "لم يجد Strike مسار Lightning إلى هذه الوجهة. حاول مرة أخرى بعد قليل.",
+        "pay_invoice_expired": "انتهت صلاحية هذه الفاتورة. اطلب عرض سعر جديدًا.",
+        "pay_refused": "لم يقبل Strike هذه الدفعة ({reason}).",
         "session_expired": "انتهت صلاحية جلسة Strike. يرجى تسجيل الدخول إلى Strike مرة أخرى."
       },
       "vtxo_spend_state": {

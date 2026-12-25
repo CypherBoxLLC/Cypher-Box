@@ -3133,6 +3133,12 @@
       "strike_api": {
         "authorization_expired": "Authorization expired. Please login again to continue",
         "not_logged_in": "Strike not logged in. Please log into Strike first.",
+        "pay_balance_too_low": "Strike says your bitcoin balance does not cover this payment and its fee. Enter a smaller amount.",
+        "pay_amount_too_low": "Strike will not send a payment this small. Enter a larger amount.",
+        "pay_amount_too_high": "Strike will not send a payment this large for your account. Enter a smaller amount.",
+        "pay_no_route": "Strike could not find a Lightning route to this destination. Try again in a moment.",
+        "pay_invoice_expired": "This invoice has expired. Ask for a fresh quote.",
+        "pay_refused": "Strike did not accept this payment ({reason}).",
         "session_expired": "Strike session expired. Please log into Strike again."
       },
       "vtxo_spend_state": {
