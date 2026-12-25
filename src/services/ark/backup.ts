@@ -170,14 +170,15 @@ import { openArkWalletWithRotation } from './restore';
  *
  * WHY THIS EXISTS:
  * Bark stores wallet state — VTXO commitments, presigned forfeit txs, round
- * data, exit txs, the on-chain BDK SQLite — in a local datadir. The seed
- * alone CANNOT reconstruct this state. Without a datadir backup, "type your
- * seed and recover" produces an empty wallet (we tested this; the ASP does
- * not expose a `list_vtxos_by_pubkey` endpoint and `Wallet.create` with
- * `forceRescan=true` only rescans the on-chain BDK side, not Ark VTXOs).
+ * data, exit txs, the on-chain BDK SQLite — in a local datadir. A restore
+ * from the seed alone rebuilds what the seed can reach: bark's recovery open
+ * (`forceRescan=true`, i.e. `skipRecovery=false`) finds the VTXOs the server
+ * and the recovery mailbox hold for this seed, and a separate one-time scan
+ * finds the on-chain wallet's coins (onchainRestoreScan.ts). The recovery
+ * open does NOT scan the on-chain side by itself.
  *
- * This module is the only path to non-destructive recovery. Without it,
- * every reset / fresh install / lost-phone scenario loses 100% of Ark funds.
+ * This backup restores more than the seed can: the local state verbatim,
+ * including movement history and anything the server no longer tracks.
  *
  * FILE FORMAT (.cbark, opaque to users):
  *   1. Read every regular file under the datadir into memory
