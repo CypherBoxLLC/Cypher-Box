@@ -4,6 +4,7 @@ import { HDLegacyP2PKHWallet } from './hd-legacy-p2pkh-wallet';
 import { HDSegwitBech32Wallet } from './hd-segwit-bech32-wallet';
 import BIP32Factory from 'bip32';
 import ecc from '../../blue_modules/noble_ecc';
+import { normalizeDerivationPath } from '../derivation-path';
 
 const bitcoin = require('bitcoinjs-lib');
 const bip32 = BIP32Factory(ecc);
@@ -91,6 +92,12 @@ export class WatchOnlyWallet extends LegacyWallet {
       delete hdWalletInstance._node1;
       delete hdWalletInstance._node0;
     }
+
+    // Vaults imported by earlier versions can have a path with h saved, which a signing device can't use (see
+    // normalizeDerivationPath). It is put right here, in the wallet that makes the transactions. this._derivationPath
+    // stays as it was saved: getID() hashes it, and the vault, its labels and its history are stored under that ID.
+    hdWalletInstance._derivationPath = normalizeDerivationPath(hdWalletInstance._derivationPath);
+
     this._hdWalletInstance = hdWalletInstance;
 
     return this;

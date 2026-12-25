@@ -2,6 +2,7 @@ import { BitcoinUnit, Chain } from '../../models/bitcoinUnits';
 import b58 from 'bs58check';
 import createHash from 'create-hash';
 import { CreateTransactionResult, CreateTransactionUtxo, Transaction, Utxo } from './types';
+import { normalizeDerivationPath } from '../derivation-path';
 
 type WalletStatics = {
   type: string;
@@ -229,7 +230,7 @@ export class AbstractWallet {
     const m = this.secret.match(re);
     if (m && m.length === 3) {
       let [hexFingerprint, ...derivationPathArray] = m[1].split('/');
-      const derivationPath = `m/${derivationPathArray.join('/').replace(/h/g, "'")}`;
+      const derivationPath = normalizeDerivationPath(`m/${derivationPathArray.join('/')}`);
       if (hexFingerprint.length === 8) {
         hexFingerprint = Buffer.from(hexFingerprint, 'hex').reverse().toString('hex');
         this.masterFingerprint = parseInt(hexFingerprint, 16);
@@ -273,7 +274,7 @@ export class AbstractWallet {
           this.setLabel(parsedSecret.keystore.label);
         }
         if (parsedSecret.keystore.derivation) {
-          this._derivationPath = parsedSecret.keystore.derivation;
+          this._derivationPath = normalizeDerivationPath(parsedSecret.keystore.derivation);
         }
         this.secret = parsedSecret.keystore.xpub;
         this.masterFingerprint = masterFingerprint;
@@ -285,9 +286,9 @@ export class AbstractWallet {
         this.secret = parsedSecret.ExtPubKey;
         const mfp = Buffer.from(parsedSecret.MasterFingerprint, 'hex').reverse().toString('hex');
         this.masterFingerprint = parseInt(mfp, 16);
-        this._derivationPath = parsedSecret.AccountKeyPath.startsWith('m/')
-          ? parsedSecret.AccountKeyPath
-          : `m/${parsedSecret.AccountKeyPath}`;
+        this._derivationPath = normalizeDerivationPath(
+          parsedSecret.AccountKeyPath.startsWith('m/') ? parsedSecret.AccountKeyPath : `m/${parsedSecret.AccountKeyPath}`,
+        );
         if (parsedSecret.CoboVaultFirmwareVersion) this.use_with_hardware_wallet = true;
         return this;
       }
@@ -312,7 +313,7 @@ export class AbstractWallet {
       const path = 'm' + fpAndPath.substring(pathIndex);
       const fp = fpAndPath.substring(0, pathIndex);
 
-      this._derivationPath = path;
+      this._derivationPath = normalizeDerivationPath(path);
       const mfp = Buffer.from(fp, 'hex').reverse().toString('hex');
       this.masterFingerprint = parseInt(mfp, 16);
 
@@ -344,7 +345,7 @@ export class AbstractWallet {
         this.secret = json.bip84._pub;
         const mfp = Buffer.from(json.xfp, 'hex').reverse().toString('hex');
         this.masterFingerprint = parseInt(mfp, 16);
-        this._derivationPath = json.bip84.deriv;
+        this._derivationPath = normalizeDerivationPath(json.bip84.deriv);
         return this;
       }
     } catch (_) {}
