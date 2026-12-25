@@ -5,6 +5,7 @@ import { revoke } from 'react-native-app-auth';
 import { v4 as uuidv4 } from 'uuid';
 import loc from '../../loc';
 import { expireStrikeSession } from '../services/sessionExpiry';
+import { StrikePaymentError, describeStrikePaymentRefusal } from './strikePaymentRefusal';
 
 const BASE_URL = 'https://api.strike.me/v1';
 
@@ -170,7 +171,15 @@ export const sendStrikeLightningPayment = async (invoice: string, amount?: numbe
     // succeeded against the Strike API. Don't rename the *parameter*
     // (callers still pass it as a positional arg called "invoice"); only
     // the request body field needs to match Strike's contract.
-    const quoteData: any = { lnInvoice: invoice };
+    //
+    // `sourceCurrency` names the balance the payment comes from. Left out,
+    // Strike uses the account's default currency, and a fiat-default account
+    // with its sats in the Bitcoin balance and an empty cash balance answered
+    // BALANCE_TOO_LOW on 2026-12-25 while it held the sats. Cypher Box pays
+    // from bitcoin everywhere (ReviewPayment names it on every Strike send),
+    // and the screens bound the amount against the Bitcoin balance, so the
+    // quote has to draw on the same one.
+    const quoteData: any = { lnInvoice: invoice, sourceCurrency: 'BTC' };
     if (amount) {
       quoteData.amount = amount;
     }
@@ -199,9 +208,9 @@ export const sendStrikeLightningPayment = async (invoice: string, amount?: numbe
         expireStrikeSession(null);
         throw new Error(loc.cypherbox.services.strike_api.session_expired);
       }
-      throw new Error(
-        `Strike quote error: ${quoteResponse.status}${body ? `: ${body.slice(0, 200)}` : ''}`,
-      );
+      // Strike's body is written for developers; the code is read and told
+      // in our words, and kept on the error for the log.
+      throw new StrikePaymentError(describeStrikePaymentRefusal(quoteResponse.status, body));
     }
 
     const quoteDataResponse = await quoteResponse.json();

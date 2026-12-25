@@ -91,6 +91,12 @@ export type ChainSwapPair = {
      * has our proportional fee in it. Absent where there is no such charge.
      */
     readonly fixedCost?: string;
+    /**
+     * The least that would arrive at the size priced, in settle units, when
+     * the venue states it (Flashnet's `minimumAmountOut` on an estimate).
+     * What a screen can honestly call "at least" before a quote is booked.
+     */
+    readonly minSettleAmount?: string;
 };
 
 /**

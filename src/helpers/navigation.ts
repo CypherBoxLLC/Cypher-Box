@@ -1,5 +1,5 @@
 import * as NavigationService from '../../NavigationService';
-import { CommonActions } from '@react-navigation/native';
+import { CommonActions, StackActions } from '@react-navigation/native';
 
 // Screens that have been relocated into a nested navigator but whose
 // call sites we don't want to touch. When an external caller does
@@ -55,6 +55,31 @@ export function dispatchReset(routeName: string, params?: any) {
     })
   );
 };
+
+/**
+ * Back to the first screen of the current stack, keeping it as it is: what
+ * the user typed there survives. A stack with nothing under the current
+ * screen is reset to the fallback instead, so this never strands anyone.
+ */
+export function dispatchPopToTop(fallbackRouteName: string) {
+  const ref = NavigationService.navigationRef;
+  // The focused stack is the innermost one: the root holds a single route
+  // with the app's navigator nested under it, so only the deepest state says
+  // whether there is anything to pop back to.
+  let state: { index?: number; routes: Array<{ state?: any }> } | undefined = ref.isReady()
+    ? ref.getRootState()
+    : undefined;
+  while (state) {
+    const nested = state.routes[state.index ?? 0]?.state;
+    if (!nested || !Array.isArray(nested.routes)) break;
+    state = nested;
+  }
+  if (state && state.routes.length > 1) {
+    NavigationService.dispatch(StackActions.popToTop());
+    return;
+  }
+  dispatchReset(fallbackRouteName);
+}
 
 export const resetAndNavigate = (parentRouteName: string, nextRouteName: string, params?: any) => {
   NavigationService.dispatch(CommonActions.reset({

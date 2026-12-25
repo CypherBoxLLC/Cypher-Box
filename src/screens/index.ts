@@ -35,6 +35,7 @@ export { default as UsdtReceive } from './UsdtReceive';
 export { default as UsdtSwapAmount } from './UsdtSwapAmount';
 export { default as UsdtSwapDestination } from './UsdtSwapDestination';
 export { default as UsdtSwapConfirm } from './UsdtSwapConfirm';
+export { default as UsdtSwapCapsules } from './UsdtSwapCapsules';
 export { default as UsdtSwapProgress } from './UsdtSwapProgress';
 export { default as UsdtSend } from './UsdtSend';
 export { default as UsdtHistory } from './UsdtHistory';

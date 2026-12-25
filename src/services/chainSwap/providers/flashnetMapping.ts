@@ -268,6 +268,15 @@ export function mapFlashnetError(
         const field = /refund/i.test(message) ? 'refund' : 'settle';
         return new InvalidAddressError(field, message || undefined);
     }
+    // A Lightning target Flashnet cannot read comes back as invalid_request
+    // ("recipientAddress must be a valid Lightning payment target: Invalid
+    // BOLT11 invoice", measured 2026-12-25), not as invalid_address. Only
+    // when the message names an address field: other invalid_request bodies
+    // are a request we built wrongly, and keep the generic line.
+    if (code === 'invalid_request' && /payment target|recipientaddress|refundaddress/i.test(message)) {
+        const field = /refund/i.test(message) ? 'refund' : 'settle';
+        return new InvalidAddressError(field, message || undefined);
+    }
     if (CONFIG_CODES.has(code)) {
         return new VenueConfigError(ID, message || code);
     }

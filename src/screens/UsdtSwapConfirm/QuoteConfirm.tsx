@@ -7,7 +7,8 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton } from "@Cypher/components";
 import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
 import { resolveHotVaultTronAccount, tronTransferSignerForWallet } from "@Cypher/services/tron/account";
-import { type PreparedUsdtConversion, prepareUsdtConversion } from "@Cypher/services/tron/conversion";
+import { getFlashnetPair } from "@Cypher/api/flashnetAPIs";
+import { type PreparedUsdtConversion, USDT_ON_TRON, prepareUsdtConversion } from "@Cypher/services/tron/conversion";
 import { formatUsdtExact } from "@Cypher/services/tron/format";
 import {
     classifySwapDestination,
@@ -16,13 +17,15 @@ import {
     labelForSwapDestination,
     planUsdtSwap,
 } from "@Cypher/services/tron/swapDestination";
-import { describeNotReady, describeQuoteError, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
+import { describeLightningFloor, describeNotReady, describeQuoteError, isBareSizeRefusal, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
 import useAuthStore from "@Cypher/stores/authStore";
+import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import Biometric from "../../../class/biometrics";
+import loc from "../../../loc";
 import styles from "./styles";
 
 type ReadyConversion = Extract<PreparedUsdtConversion, { ready: true }>;
@@ -40,6 +43,8 @@ type Props = {
     readonly amount: string;
     /** The destination exactly as it was pasted, scanned or typed. */
     readonly destinationRaw: string;
+    /** The wallet of this app the destination came from, when one was picked. */
+    readonly payout?: UsdtSwapPayout;
 };
 
 const toSats = (btc: string) => new BigNumber(btc).shiftedBy(8).integerValue(BigNumber.ROUND_DOWN).toFixed(0);
@@ -61,11 +66,13 @@ type ReadyQuoteProps = {
     exactOut: boolean;
     destinationLabel: string;
     destinationValue: string;
+    /** The wallet of this app the destination came from, when one was picked. */
+    payout?: UsdtSwapPayout;
     secondsLeft: number;
 };
 
 /** The quote, as the quote states it. */
-function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destinationValue, secondsLeft }: ReadyQuoteProps) {
+function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destinationValue, payout, secondsLeft }: ReadyQuoteProps) {
     const q = prepared.quote;
     const firm = q.settleAmountIsFirm !== false;
     const sats = formatSats(toSats(q.settleAmount));
@@ -95,6 +102,7 @@ function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destination
                 <View style={styles.destinationBox}>
                     <Text style={styles.destinationValue}>{destinationValue}</Text>
                 </View>
+                {payout === 'cold' && <Text style={styles.rowNote}>{loc.cypherbox.usdt_sale.cold_check_address}</Text>}
             </View>
 
             {price !== null && <Row label="Price" value={`1 bitcoin for ${price} USDT, fees included`} />}
@@ -132,7 +140,7 @@ function ReadyQuote({ prepared, onchain, exactOut, destinationLabel, destination
  * synchronous latch stops a second tap starting a second payment before the
  * first one's state has rendered.
  */
-export default function QuoteConfirm({ amount, destinationRaw }: Props) {
+export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) {
     const navigation = useNavigation<any>();
     const { walletID } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
@@ -195,7 +203,20 @@ export default function QuoteConfirm({ amount, destinationRaw }: Props) {
             );
         } catch (error) {
             if (run !== quoteRun.current) return;
-            setQuote({ kind: 'refused', refusal: describeQuoteError(error, exactOut) });
+            let refusal = describeQuoteError(error, exactOut);
+            // The Lightning route refuses a small swap without saying how
+            // small is too small. Price the route once to find its floor, so
+            // the user hears a number rather than "a different amount".
+            if (isBareSizeRefusal(error) && plan.settle.network === 'lightning') {
+                try {
+                    const pair = await getFlashnetPair(USDT_ON_TRON, plan.settle, exactOut ? undefined : plan.amount);
+                    if (run !== quoteRun.current) return;
+                    refusal = describeLightningFloor(pair, exactOut);
+                } catch {
+                    // The generic line stands.
+                }
+            }
+            setQuote({ kind: 'refused', refusal });
         }
     }, [destination, plan, account, exactOut]);
 
@@ -262,7 +283,7 @@ export default function QuoteConfirm({ amount, destinationRaw }: Props) {
                     prepared: quote.prepared,
                     account,
                     sign,
-                    request: { usdtAmount: amount, destination: destinationRaw },
+                    request: { usdtAmount: amount, destination: destinationRaw, ...(payout ? { payout } : {}) },
                 });
             }
             // Either way there is now a swap under way, and that is what to show.
@@ -336,8 +357,17 @@ export default function QuoteConfirm({ amount, destinationRaw }: Props) {
                         prepared={quote.prepared}
                         onchain={plan.settle.network === 'bitcoin'}
                         exactOut={exactOut}
-                        destinationLabel={labelForSwapDestination(destination)}
+                        destinationLabel={
+                            payout === 'hot' || payout === 'cold'
+                                ? String(
+                                      loc.formatString(loc.cypherbox.usdt_sale.vault_address_label, {
+                                          wallet: payout === 'cold' ? loc.cypherbox.usdt_sale.wallet_cold : loc.cypherbox.usdt_sale.wallet_hot,
+                                      }),
+                                  )
+                                : labelForSwapDestination(destination)
+                        }
                         destinationValue={destination.value}
+                        payout={payout}
                         secondsLeft={secondsLeft}
                     />
                 )}

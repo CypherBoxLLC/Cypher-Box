@@ -90,6 +90,23 @@ const coinosProvider: LightningSwapProvider = {
         return bolt11;
     },
 
+    async createOpenInvoice() {
+        // No amount: Coinos writes a bolt11 that leaves it to the payer (its
+        // docs' own webhook example creates a lightning invoice this way, and
+        // its quote endpoint prices "an amountless invoice"). Used by a USDT
+        // swap quoted exact-in, whose payout is whatever the USDT buys.
+        const response = await coinosCreateInvoice({ type: 'lightning', memo: 'Swap USDT to bitcoin' });
+        const bolt11 = response?.hash;
+        if (!bolt11 || typeof bolt11 !== 'string') {
+            throw new Error(
+                response?.message
+                    ? String(loc.formatString(loc.cypherbox.services.lightning_swap.coinos_invoice_error, { message: response.message }))
+                    : loc.cypherbox.services.lightning_swap.coinos_no_invoice,
+            );
+        }
+        return bolt11;
+    },
+
     async payInvoice(bolt11, amountSats, memo): Promise<LightningSwapResult> {
         // Coinos's helper accepts an optional explicit `amount` for
         // amount-less invoices. We pass `amountSats` defensively even

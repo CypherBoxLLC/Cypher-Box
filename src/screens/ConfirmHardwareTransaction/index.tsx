@@ -15,6 +15,9 @@ import Biometric from "../../../class/biometrics";
 import Notifications from "../../../blue_modules/notifications";
 import triggerHapticFeedback, { HapticFeedbackTypes } from "../../../blue_modules/hapticFeedback";
 import { assertSignedTxMatchesPsbt, dispatchNavigate, formatSats, spendsPendingInputs, summarizeSignedTx } from "@Cypher/helpers";
+import { resetAndNavigate } from "@Cypher/helpers/navigation";
+import { recordVaultSaleBroadcast } from "@Cypher/services/tron/vaultSale";
+import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import signedTxErrorText from "@Cypher/helpers/signedTxErrorText";
 import useAuthStore from "@Cypher/stores/authStore";
 
@@ -75,7 +78,19 @@ export default function ConfirmHardwareTransaction({ route, navigation }: Props)
                 const pendingID = walletID ?? fromWallet.getID();
                 const pending = useAuthStore.getState().pendingSignatures?.[pendingID];
                 if (pending && spendsPendingInputs(txHex, pending)) useAuthStore.getState().setPendingSignature(pendingID, null);
-                dispatchNavigate('TransactionBroadCastNew', {...route?.params})
+                // A USDT sale from the Cold Vault: the swap runner follows the
+                // transaction from here, and the swap's progress is what to show.
+                await whenUsdtSwapStoreReady();
+                const followed = recordVaultSaleBroadcast(usdtSwapRunner, {
+                    to,
+                    txID: txid,
+                    feeSats: typeof networkFees === 'number' ? networkFees : null,
+                });
+                if (followed) {
+                    resetAndNavigate('HomeScreen', 'UsdtSwapProgress');
+                } else {
+                    dispatchNavigate('TransactionBroadCastNew', {...route?.params})
+                }
                 // navigation.navigate('Success', { amount: undefined });
                 await new Promise(resolve => setTimeout(resolve, 3000)); // sleep to make sure network propagates
                 fetchAndSaveWalletTransactions(fromWallet.getID());

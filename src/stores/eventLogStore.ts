@@ -182,6 +182,19 @@ export type AppEvent =
         vtxoCount?: number;
     })
     | (EventBase & {
+        /**
+         * A wallet refused to take part in a swap before anything moved:
+         * Strike would not write an invoice for a USDT payout, say. `code`
+         * is the wallet's own error code, kept for support; `text` is what
+         * the user was told.
+         */
+        kind: "swap-refused";
+        wallet: EventWallet;
+        code?: string;
+        text: string;
+        sats?: number;
+    })
+    | (EventBase & {
         // A Home notice the user dismissed with the × on its icon
         // (components/HomeNotices). Kept here so a mis-tap can be read again,
         // and brought back with "Show again", from Activity.

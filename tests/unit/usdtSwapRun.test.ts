@@ -206,6 +206,26 @@ describe('a send that fails', () => {
         expect(runner.canStart()).toBe(true);
     });
 
+    it('keeps the reference of a transfer that failed in a block, since nothing else does', async () => {
+        const store = memoryStore();
+        const failed = new TronSendError(
+            'FAILED_ON_CHAIN',
+            'retry',
+            'The transfer reached the network but its fee fell short, so no USDT moved. Try again.',
+            { txID: 'tx_a', reason: 'OUT_OF_ENERGY' },
+        );
+        const deps = scriptedDeps({ pay: jest.fn(async () => Promise.reject(failed)) });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.start(startInput());
+        await flush();
+
+        expect(store.get()).toMatchObject({
+            phase: 'not_sent',
+            sendError: { code: 'FAILED_ON_CHAIN', remedy: 'retry', txID: 'tx_a' },
+        });
+        expect(runner.canStart()).toBe(true);
+    });
+
     it('keeps an indeterminate send unconfirmed, blocking a new swap and dismissal', async () => {
         const store = memoryStore();
         const unknown = new TronSendError('OUTCOME_UNKNOWN', 'check_status', 'Could not confirm.', { txID: 'tx_a' });

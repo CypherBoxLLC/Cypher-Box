@@ -76,6 +76,9 @@ const CONTENT_HEIGHT =
 /** What the card asks LinearBorderView for. */
 export const CARD_HEIGHT = CONTENT_HEIGHT + INNER_INSET;
 
+/** LinearBorderView's outer corner radius, for an outline drawn over the frame. */
+export const CARD_RADIUS = 25;
+
 const styles = StyleSheet.create({
     container: {
         marginTop: 15,
@@ -249,6 +252,10 @@ const styles = StyleSheet.create({
     },
     noteWarning: {
         color: colors.redLight,
+    },
+    /* The swap under way, in the note's place: coloured text, nothing behind it. */
+    noteSwap: {
+        color: colors.usdt.light,
     },
 
     swapRow: {

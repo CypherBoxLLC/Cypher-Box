@@ -8,6 +8,9 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { SavingVault, SwipeButton, VaultCapsules } from "@Cypher/components";
 import { colors, ltr, rtl } from "@Cypher/style-guide";
 import { dispatchNavigate, formatSats, formatUsd } from "@Cypher/helpers";
+import { resetAndNavigate } from "@Cypher/helpers/navigation";
+import { recordVaultSaleBroadcast } from "@Cypher/services/tron/vaultSale";
+import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
 import { confirmLabels, vaultSendKind } from "@Cypher/helpers/vaultSendKind";
 import { shortenAddress } from "../ColdStorage";
 import PayjoinTransaction from "../../../class/payjoin-transaction";
@@ -39,7 +42,7 @@ export default function ConfirmTransction({ route }: Props) {
     // by flow: a consolidation here is from and to Hot Vault addresses, a move goes
     // to the Cold Vault. `to` is the CoinOS deposit address even when the top-up
     // went to Strike or Bark.
-    const labels = confirmLabels(vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike: data?.toStrike, toArk: data?.toArk, autoSelected: data?.autoSelected }), {
+    const labels = confirmLabels(vaultSendKind({ isBatch, vaultSend, vaultTab, to, toStrike: data?.toStrike, toArk: data?.toArk, autoSelected: data?.autoSelected, sale: data?.exactSats !== null && data?.exactSats !== undefined }), {
         vaultTab,
         toCoinos: !!to && data?.destinationAddress === to,
     });
@@ -163,8 +166,20 @@ export default function ConfirmTransction({ route }: Props) {
         
             // amount = formatBalanceWithoutSuffix(amount, BitcoinUnit.BTC, false);
             triggerHapticFeedback(HapticFeedbackTypes.NotificationSuccess);
-            console.log('fee: ', fee)
-            dispatchNavigate('TransactionBroadCastNew', {...data})
+            // A USDT sale: the transaction pays Flashnet's deposit address,
+            // and the swap runner follows it from here, so the user lands on
+            // the swap's progress rather than on Home with nothing to watch.
+            await whenUsdtSwapStoreReady();
+            const followed = recordVaultSaleBroadcast(usdtSwapRunner, {
+                to,
+                txID: txid,
+                feeSats: typeof fee === 'number' ? Math.round(fee * 100000000) : null,
+            });
+            if (followed) {
+                resetAndNavigate('HomeScreen', 'UsdtSwapProgress');
+            } else {
+                dispatchNavigate('TransactionBroadCastNew', {...data})
+            }
             // navigate('Success', {
             //     fee: Number(fee),
             //     amount,

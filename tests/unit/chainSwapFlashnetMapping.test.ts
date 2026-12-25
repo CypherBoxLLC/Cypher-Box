@@ -189,6 +189,17 @@ describe('errors key on the code, not the status', () => {
         expect((err('refund_address_missing') as InvalidAddressError).field).toBe('refund');
     });
 
+    it('reads an unreadable Lightning target as a bad destination, and other invalid requests as ours', () => {
+        // Flashnet's answer to a malformed bolt11 on 2026-12-25.
+        const invoice = err('invalid_request', 'recipientAddress must be a valid Lightning payment target: Invalid BOLT11 invoice');
+        expect(invoice).toBeInstanceOf(InvalidAddressError);
+        expect((invoice as InvalidAddressError).field).toBe('settle');
+        expect((err('invalid_request', 'refundAddress must be a valid payment target') as InvalidAddressError).field).toBe('refund');
+        const ours = err('invalid_request', 'amountMode must be exact_in or exact_out');
+        expect(ours).not.toBeInstanceOf(InvalidAddressError);
+        expect(ours).toBeInstanceOf(ChainSwapError);
+    });
+
     it('treats our own misconfiguration as ours, not as the user problem', () => {
         for (const code of ['forbidden', 'scope_required', 'missing_idempotency_key', 'not_found']) {
             expect(err(code, '', 403)).toBeInstanceOf(VenueConfigError);

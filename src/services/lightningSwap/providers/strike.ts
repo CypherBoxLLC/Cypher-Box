@@ -28,10 +28,12 @@ import { recordEvent } from '@Cypher/stores/eventLogStore';
 
 import type {
     LightningSwapProvider,
+    LightningSwapProviderId,
     LightningSwapResult,
 } from '../types';
 import { PaymentPendingError } from '../types';
 import { register } from '../registry';
+import { StrikeReceiveError, describeStrikeReceiveRefusal } from './strikeReceive';
 import loc from '../../../../loc';
 
 /**
@@ -48,6 +50,44 @@ function satsToBtcString(sats: number): string {
     return (sats / 1e8).toFixed(8);
 }
 
+/**
+ * Ask Strike for a bolt11 for `amountSats`. Cypher Box lands the swapped
+ * funds in the user's Strike Bitcoin balance as BTC/sats, never fiat
+ * (`targetCurrency: 'BTC'`); Strike's receive-side fiat auto-conversion is
+ * not used anywhere in Cypher Box.
+ */
+async function receiveInvoice(amountSats: number, sourceId: LightningSwapProviderId | undefined): Promise<string> {
+    const response = await strikeCreateInvoice({
+        bolt11: {
+            amount: { amount: satsToBtcString(amountSats), currency: 'BTC' },
+            // Source-aware TTL. Fast custodial sources (Coinos) pay in
+            // seconds, so 60s is fine and limits how long a stale invoice
+            // stays payable. But an Ark send takes MINUTES (HTLC build + ASP
+            // round-trip), so 60s expires before it can settle, give
+            // Ark-sourced swaps 10 minutes. No paying rail named means an
+            // outside payer: a USDT swap's payout, which Flashnet pays only
+            // once the USDT deposit has confirmed on Tron, and whose quote
+            // step refuses any invoice with under ten minutes left. That one
+            // gets an hour, bolt11's own default.
+            expiryInSeconds: sourceId === 'ark' ? 600 : sourceId ? 60 : 3600,
+        },
+        targetCurrency: 'BTC',
+    });
+
+    const bolt11 = response?.bolt11?.invoice;
+    if (!bolt11 || typeof bolt11 !== 'string') {
+        // Strike's message text is written for developers ("Recipient is
+        // currently unable to receive payments"), so the code is read and
+        // told in our words. The code itself goes to the event log, where
+        // support can find it.
+        const refusal = describeStrikeReceiveRefusal(response);
+        recordEvent({ kind: 'swap-refused', wallet: 'strike', code: refusal.code ?? undefined, text: refusal.message, sats: amountSats });
+        throw new StrikeReceiveError(refusal);
+    }
+    return bolt11;
+}
+
+
 const strikeProvider: LightningSwapProvider = {
     id: 'strike',
     displayName: 'Strike',
@@ -61,11 +101,6 @@ const strikeProvider: LightningSwapProvider = {
     },
 
     async createInvoice(amountSats, _memo, sourceId /* _memo unused: Strike's bolt11 endpoint takes no description field */) {
-        // Cypher Box: land the swapped funds in the user's Strike Bitcoin
-        // balance as BTC/sats, not fiat. Strike's receive-side fiat
-        // auto-conversion is intentionally not used anywhere in Cypher Box.
-        const targetCurrency = 'BTC';
-
         // Denominate the invoice in BTC, not fiat.
         //
         // A swap is sats -> sats: the user picks an exact sats amount and the
@@ -79,33 +114,7 @@ const strikeProvider: LightningSwapProvider = {
         // Encoding in BTC removes the round-trip entirely: the bolt11 carries
         // exactly `amountSats`, and with `targetCurrency: 'BTC'` Strike credits
         // the user's Bitcoin balance with those sats (no fiat conversion).
-        const amountBtc = satsToBtcString(amountSats);
-
-        const response = await strikeCreateInvoice({
-            bolt11: {
-                amount: {
-                    amount: amountBtc,
-                    currency: 'BTC',
-                },
-                // Source-aware TTL. Fast custodial sources (Coinos) pay in
-                // seconds, so 60s is fine and limits how long a stale
-                // invoice stays payable. But an Ark send takes MINUTES
-                // (HTLC build + ASP round-trip), so 60s expires before it
-                // can settle, give Ark-sourced swaps 10 minutes.
-                expiryInSeconds: sourceId === 'ark' ? 600 : 60,
-            },
-            targetCurrency,
-        });
-
-        const bolt11 = response?.bolt11?.invoice;
-        if (!bolt11 || typeof bolt11 !== 'string') {
-            const msg =
-                response?.data?.message ??
-                response?.message ??
-                loc.cypherbox.services.lightning_swap.strike_no_invoice;
-            throw new Error(msg);
-        }
-        return bolt11;
+        return receiveInvoice(amountSats, sourceId);
     },
 
     async payInvoice(bolt11 /* amountSats unused — see below */, _amountSats /* memo */): Promise<LightningSwapResult> {

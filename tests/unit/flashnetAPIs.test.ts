@@ -24,6 +24,7 @@ import {
 import {
     AmountOutOfRangeError,
     ChainSwapError,
+    InvalidAddressError,
     VenueConfigError,
     VenueUnavailableError,
     asset,
@@ -180,6 +181,24 @@ describe('getFlashnetPair', () => {
         // Our 1% margin, grossed up the same way, comes off the venue's rate.
         const venueRate = new BigNumber('0.00122').dividedBy('100');
         expect(new BigNumber(pair.rate).toFixed(12)).toBe(venueRate.multipliedBy('0.9875').toFixed(12));
+    });
+
+    it("carries the estimate's floor on what arrives at the user's size, less our share, and none at a probed size", async () => {
+        // The Lightning route on 2026-12-25 for 17.86 USDT: estimatedOut
+        // 31,962 sats, minimumAmountOut 31,798.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '31962', minimumAmountOut: '31798', feeBps: 60 }) });
+        const pair = await getFlashnetPair(USDT_TRON, asset('btc', 'lightning'), '17.86');
+        expect(estimateUrl()).toContain('destinationChain=lightning');
+        expect(estimateUrl()).toContain('amount=17860000');
+        expect(pair.minSettleAmount).toBe(new BigNumber('0.00031798').multipliedBy('0.9875').decimalPlaces(8, BigNumber.ROUND_DOWN).toFixed());
+
+        // Priced at the route floor, not at the user's size: the floor stated
+        // there is not theirs.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '8530', minimumAmountOut: '8400' }) });
+        expect((await getFlashnetPair(USDT_TRON, BTC)).minSettleAmount).toBeUndefined();
+        // An estimate that states none gives none.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '31962' }) });
+        expect((await getFlashnetPair(USDT_TRON, asset('btc', 'lightning'), '17.86')).minSettleAmount).toBeUndefined();
     });
 
     it('sets the minimum to what the route takes, not to the size we recommend', async () => {
@@ -355,6 +374,34 @@ describe('requestFlashnetQuote', () => {
             refundAddress: 'T-placeholder-refund',
         }).catch((x: unknown) => x);
         expect(e).toBeInstanceOf(VenueConfigError);
+    });
+
+    it("names the field the backend's validator refused, and sends a bad recipient back to the destination", async () => {
+        // The backend's answer on 2026-12-25 to a bolt11 longer than its 200-character cap.
+        fetchMock.mockResolvedValue(
+            fail(400, { error: 'Validation failed', details: [{ field: 'recipientAddress', message: 'recipientAddress is invalid' }] }),
+        );
+        const bolt11 = `lnbc1${'q'.repeat(255)}`;
+        const settle = await requestFlashnetQuote(USDT_TRON, asset('btc', 'lightning'), '17.86', {
+            settleAddress: bolt11,
+            refundAddress: 'T-placeholder-refund',
+        }).catch((x: unknown) => x);
+        expect(settle).toBeInstanceOf(InvalidAddressError);
+        expect((settle as InvalidAddressError).field).toBe('settle');
+        expect((settle as Error).message).toBe('Flashnet did not accept this destination. Check it, or use a different one.');
+
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [{ field: 'refundAddress', message: 'refundAddress is invalid' }] }));
+        const refund = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'bad' }).catch((x: unknown) => x);
+        expect((refund as InvalidAddressError).field).toBe('refund');
+
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [{ field: 'amount', message: 'must be whole units' }] }));
+        const other = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'T-placeholder-refund' }).catch((x: unknown) => x);
+        expect((other as Error).message).toBe('Swap request was rejected: amount must be whole units');
+
+        // Details that name no field fall back to the status line.
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [] }));
+        const bare = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'T-placeholder-refund' }).catch((x: unknown) => x);
+        expect((bare as Error).message).toBe('Swap request was rejected (400)');
     });
 
     it('reads a relayed Flashnet error as Flashnet meant it', async () => {

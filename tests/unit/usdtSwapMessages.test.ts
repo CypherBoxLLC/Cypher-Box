@@ -26,9 +26,11 @@ import {
 import { USDT_ON_TRON } from '../../src/services/tron/conversion';
 import { TronSendError } from '../../src/services/tron/send';
 import {
+    describeLightningFloor,
     describeNotReady,
     describeQuoteError,
     describeUsdtSwap,
+    isBareSizeRefusal,
     shortDestination,
     type UsdtSwapView,
 } from '../../src/services/tron/swapMessages';
@@ -83,6 +85,33 @@ describe('describeNotReady', () => {
         expect(wait(12 * 60)).toContain('try again in about 12 minutes.');
         expect(wait(5 * 3600)).toContain('try again in about 5 hours.');
         expect(describeNotReady({ ready: false, code: 'BANDWIDTH_UNAVAILABLE' }, false).action).toBe('none');
+    });
+});
+
+describe('the Lightning route refusing a size without a floor', () => {
+    it('is a range error with neither bound, which Flashnet sends on that route', () => {
+        expect(isBareSizeRefusal(new AmountOutOfRangeError('17.86', undefined, undefined))).toBe(true);
+        expect(isBareSizeRefusal(new AmountOutOfRangeError('1', '4.645', undefined))).toBe(false);
+        expect(isBareSizeRefusal(new AmountOutOfRangeError('1', undefined, '100000'))).toBe(false);
+        expect(isBareSizeRefusal(new ChainSwapError('x'))).toBe(false);
+    });
+
+    it('names the floor the route priced, in USDT when the user fixed the USDT', () => {
+        expect(describeLightningFloor({ min: '18.65', rate: '0.0000178957' }, false)).toEqual({
+            message: 'The smallest swap to a Lightning wallet right now is about 18.65 USDT. Enter a larger amount.',
+            action: 'change_amount',
+        });
+    });
+
+    it('names it as a payout in sats and USDT when an invoice fixed the sats', () => {
+        expect(describeLightningFloor({ min: '18.65', rate: '0.0000178957' }, true)).toEqual({
+            message: 'The smallest Lightning payout right now is about 33,376 sats (18.65 USDT). Use a larger invoice.',
+            action: 'change_destination',
+        });
+        // No usable rate: the USDT alone.
+        expect(describeLightningFloor({ min: '18.65', rate: '0' }, true).message).toBe(
+            'The smallest Lightning payout right now is about 18.65 USDT. Use a larger invoice.',
+        );
     });
 });
 
@@ -185,6 +214,25 @@ describe('describeUsdtSwap', () => {
         expect(done('processing')).toBe(2);
         expect(done('settling')).toBe(3);
         expect(describeUsdtSwap(record({ phase: 'finished' }, 'settled')).steps?.every(s => s.state === 'done')).toBe(true);
+    });
+
+    it('tells a buyer paying into the Bark Vault to keep the app open, the whole way through', () => {
+        const intoBark = (status: ChainSwapStatus, over: Partial<UsdtSwapRecord> = {}) =>
+            describeUsdtSwap(
+                record({ request: { usdtAmount: '150', destination: 'lnbc1...', payout: 'ark' }, ...over }, status),
+            );
+        for (const status of ['awaiting_deposit', 'confirming', 'processing', 'settling'] as const) {
+            expect(intoBark(status).notice).toContain('Keep the app open');
+        }
+        // Said alongside a progress notice, not instead of it.
+        const slow = intoBark('processing', { stall: 'slow' });
+        expect(slow.notice).toContain('taking longer than usual');
+        expect(slow.notice).toContain('Keep the app open');
+        // Other payouts, and a pasted destination, say nothing of the kind.
+        expect(describeUsdtSwap(record({}, 'settling')).notice).toBeUndefined();
+        expect(
+            describeUsdtSwap(record({ request: { usdtAmount: '150', destination: 'x', payout: 'coinos' } }, 'settling')).notice,
+        ).toBeUndefined();
     });
 
     it('reassures on a slow swap and escalates a stalled one to support', () => {
