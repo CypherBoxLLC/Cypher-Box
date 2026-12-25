@@ -9,7 +9,7 @@ import {
 import { getEsploraHealth, noteEsploraFailure } from './esploraHealth';
 import { ARK_DATADIR } from './datadir';
 import { cacheArkMnemonicForReopen, getArkWalletHandle, getCachedArkMnemonic, openArkWallet } from './walletHandle';
-import { resolveArkSeedForRestore } from './seedResolve';
+import { arkPrimarySeedLost, resaveLostArkSeed, resolveArkSeedForRestore } from './seedResolve';
 import loc from '../../../loc';
 
 /**
@@ -103,13 +103,22 @@ export async function restoreArkWalletFromDisk(): Promise<ArkRestoreResult> {
         return { restored: false, reason: 'already-open' };
     }
     openInFlight = true;
+    let result: ArkRestoreResult;
     try {
         // The seed came out of the saved entry, which lets the open correct
         // the vault's consent record (walletHandle's recordSavedSeedConsent).
-        return await openWithRetry(seed, { fromSavedSeed: true });
+        result = await openWithRetry(seed, { fromSavedSeed: true });
     } finally {
         openInFlight = false;
     }
+    // The gated entry is gone for good and the background copy just opened
+    // this vault, so it is this vault's seed: save it back behind the gate,
+    // or Show seed phrase, export, Delete and biometric recovery all keep
+    // reporting no seed while the vault itself works.
+    if (result.restored && arkPrimarySeedLost(resolved)) {
+        await resaveLostArkSeed(seed);
+    }
+    return result;
 }
 
 /**
