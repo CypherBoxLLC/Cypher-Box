@@ -4,7 +4,13 @@
  * and the lifetime Strike gives an invoice that no rail of ours will pay.
  */
 
-import { invoiceForSwapPayout, isLightningPayoutWallet, payoutBoundProblem } from '../../src/screens/UsdtSwapConfirm/lightningPayout';
+import {
+    invoiceForSwapPayout,
+    isLightningPayoutWallet,
+    lightningPayoutFigures,
+    offersOpenInvoice,
+    payoutBoundProblem,
+} from '../../src/screens/UsdtSwapConfirm/lightningPayout';
 import strikeProvider from '../../src/services/lightningSwap/providers/strike';
 
 const mockCreateInvoice = jest.fn();
@@ -40,9 +46,23 @@ beforeEach(() => {
             displayName: id === 'coinos' ? 'CoinOS' : id === 'ark' ? 'Bark Vault' : 'Strike',
             isAvailable: jest.fn(() => true),
             createInvoice: jest.fn(async () => `lnbc1${id}`),
+            // Only Strike's rail writes an invoice with no amount, as the real one does.
+            ...(id === 'strike' ? { createOpenInvoice: jest.fn(async () => 'lnbc1strikeopen') } : {}),
         };
     }
 });
+
+// What the Lightning route priced on 2026-12-25 for 17.86 USDT, less the
+// backend's share, as getFlashnetPair hands it over.
+const lightningPair = {
+    depositAsset: { coin: 'usdt', network: 'tron' },
+    settleAsset: { coin: 'btc', network: 'lightning' },
+    min: '4.645',
+    max: '100000',
+    rate: '0.0000178957',
+    fixedCost: '3.845',
+    minSettleAmount: '0.00031798',
+} as const;
 
 describe('which wallets a swap can pay over Lightning', () => {
     it('counts Strike with CoinOS and the Bark Vault, and leaves the vaults to their addresses', () => {
@@ -55,19 +75,31 @@ describe('which wallets a swap can pay over Lightning', () => {
 });
 
 describe('getting the payout invoice', () => {
-    it('asks the Strike rail for exactly the quoted sats, naming no paying rail', async () => {
-        await expect(invoiceForSwapPayout('strike', 53032)).resolves.toBe('lnbc1strike');
-        expect(mockProviders.strike.createInvoice).toHaveBeenCalledWith(53032, 'Swap USDT to bitcoin');
-        expect(mockProviders.strike.createInvoice.mock.calls[0]).toHaveLength(2);
+    it('asks Strike for an open invoice, so the USDT stays the amount and the quote is exact-in', async () => {
+        expect(offersOpenInvoice('strike')).toBe(true);
+        await expect(invoiceForSwapPayout('strike', 28000)).resolves.toEqual({ bolt11: 'lnbc1strikeopen', open: true });
+        expect(mockProviders.strike.createOpenInvoice).toHaveBeenCalledTimes(1);
+        // No paying rail named: Flashnet pays it, and Strike gives such an invoice an hour.
+        expect(mockProviders.strike.createOpenInvoice.mock.calls[0]).toHaveLength(0);
+        expect(mockProviders.strike.createInvoice).not.toHaveBeenCalled();
     });
 
-    it('refuses a fraction of a sat, nothing, or a negative amount before asking any wallet', async () => {
+    it('asks a rail that cannot leave the amount open for exactly the sats, naming no paying rail', async () => {
+        expect(offersOpenInvoice('ark')).toBe(false);
+        await expect(invoiceForSwapPayout('ark', 53032)).resolves.toEqual({ bolt11: 'lnbc1ark', open: false });
+        expect(mockProviders.ark.createInvoice).toHaveBeenCalledWith(53032, 'Swap USDT to bitcoin');
+        expect(mockProviders.ark.createInvoice.mock.calls[0]).toHaveLength(2);
+    });
+
+    it('refuses a fraction of a sat, nothing, or a negative amount before asking a sizing wallet', async () => {
         for (const sats of [0, -5, 12.5, Number.NaN]) {
-            expect(payoutBoundProblem('strike', sats)).toMatch(/too small/);
-            await expect(invoiceForSwapPayout('strike', sats)).rejects.toThrow(/too small/);
+            expect(payoutBoundProblem('ark', sats)).toMatch(/too small/);
+            await expect(invoiceForSwapPayout('ark', sats)).rejects.toThrow(/too small/);
         }
-        expect(mockProviders.strike.createInvoice).not.toHaveBeenCalled();
-        expect(payoutBoundProblem('strike', 1)).toBeNull();
+        expect(mockProviders.ark.createInvoice).not.toHaveBeenCalled();
+        expect(payoutBoundProblem('ark', 1)).toBeNull();
+        // An open invoice carries no amount, so there is none to check.
+        await expect(invoiceForSwapPayout('strike', 0)).resolves.toEqual({ bolt11: 'lnbc1strikeopen', open: true });
     });
 
     it('says when Strike is not connected, with nothing asked of it', async () => {
@@ -79,24 +111,48 @@ describe('getting the payout invoice', () => {
     it('asks the Strike account first, and refuses with our wording when it cannot receive', async () => {
         mockGetStrikeProfile.mockResolvedValue({ canReceive: false, currencies: [{ currency: 'BTC', isInvoiceable: false }] });
         await expect(invoiceForSwapPayout('strike', 1000)).rejects.toThrow(/cannot receive payments right now/);
-        expect(mockProviders.strike.createInvoice).not.toHaveBeenCalled();
+        expect(mockProviders.strike.createOpenInvoice).not.toHaveBeenCalled();
         // The other rails are not asked about Strike.
-        await expect(invoiceForSwapPayout('coinos', 1000)).resolves.toBe('lnbc1coinos');
+        await expect(invoiceForSwapPayout('coinos', 1000)).resolves.toEqual({ bolt11: 'lnbc1coinos', open: false });
         expect(mockGetStrikeProfile).toHaveBeenCalledTimes(1);
     });
 
     it('does not hold an unreadable profile against the account', async () => {
         mockGetStrikeProfile.mockRejectedValue(new Error('offline'));
-        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toBe('lnbc1strike');
+        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toMatchObject({ bolt11: 'lnbc1strikeopen' });
         mockGetStrikeProfile.mockResolvedValue(undefined);
-        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toBe('lnbc1strike');
+        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toMatchObject({ bolt11: 'lnbc1strikeopen' });
     });
 
     it("passes on Strike's own refusal, and refuses an empty answer", async () => {
-        mockProviders.strike.createInvoice.mockRejectedValueOnce(new Error('Strike not logged in. Please log into Strike first.'));
+        mockProviders.strike.createOpenInvoice.mockRejectedValueOnce(new Error('Strike not logged in. Please log into Strike first.'));
         await expect(invoiceForSwapPayout('strike', 1000)).rejects.toThrow('Strike not logged in. Please log into Strike first.');
-        mockProviders.strike.createInvoice.mockResolvedValueOnce(undefined);
+        mockProviders.strike.createOpenInvoice.mockResolvedValueOnce(undefined);
         await expect(invoiceForSwapPayout('strike', 1000)).rejects.toThrow(/did not give an invoice/);
+    });
+});
+
+describe("the review's figures for a Lightning payout", () => {
+    it('prices the payout from the Lightning route, with its at-least for an open invoice', () => {
+        const figures = lightningPayoutFigures(lightningPair, '17.86', true);
+        // 17.86 at the route's rate, not the on-chain rate the card showed.
+        expect(figures.receiveBtc).toBe('0.00031961');
+        expect(figures.atLeastSats).toBe('31798');
+        expect(figures.invoiceSats).toBeNull();
+        expect(figures.floorUsdt).toBeNull();
+    });
+
+    it('sizes the invoice in whole sats from that rate when the rail cannot leave it open', () => {
+        const figures = lightningPayoutFigures(lightningPair, '17.86', false);
+        expect(figures.invoiceSats).toBe(31961);
+        expect(figures.atLeastSats).toBeNull();
+    });
+
+    it("names the route's floor when the USDT is under it, and no at-least the route did not state", () => {
+        const figures = lightningPayoutFigures({ ...lightningPair, min: '18.65', minSettleAmount: undefined }, '17.86', true);
+        expect(figures.floorUsdt).toBe('18.65');
+        expect(figures.atLeastSats).toBeNull();
+        expect(lightningPayoutFigures({ ...lightningPair, min: '18.65' }, '18.65', true).floorUsdt).toBeNull();
     });
 });
 

@@ -93,6 +93,16 @@ export interface LightningSwapProvider {
     createInvoice(amountSats: number, memo?: string, sourceId?: LightningSwapProviderId): Promise<string>;
 
     /**
+     * A BOLT11 invoice that leaves the amount open, for a payer that sets
+     * it: Flashnet paying out a USDT swap quoted exact-in, where the sats
+     * follow from the USDT and are not known when the invoice is written.
+     * Only a rail whose invoices can carry no amount offers this; the Bark
+     * Vault's cannot (the HTLC needs the amount), so it leaves it out and
+     * the swap is quoted exact-out against a sized invoice instead.
+     */
+    createOpenInvoice?(sourceId?: LightningSwapProviderId): Promise<string>;
+
+    /**
      * Pay a BOLT11 invoice from this rail. The optional `amountSats` is
      * a hint for amount-less invoices (e.g. zero-amount BOLT11) — for
      * normal amount-encoded invoices providers should ignore it and pay

@@ -410,7 +410,15 @@ export async function getFlashnetPair(
     const out = new BigNumber(fromSmallestUnits(estimatedOut, settleDecimals));
     // Our fee is taken from the conversion, so the rate a user should expect is
     // the venue's less our share of it.
-    const rate = out.dividedBy(probe).multipliedBy(new BigNumber(1).minus(conversion?.rateFee ?? 0));
+    const ours = new BigNumber(1).minus(conversion?.rateFee ?? 0);
+    const rate = out.dividedBy(probe).multipliedBy(ours);
+    // The floor on what arrives, when the estimate states one, less our share
+    // as above. Only meaningful at the size the user asked for.
+    const minimumOut = estimate.minimumAmountOut;
+    const minSettleAmount =
+        typeof minimumOut === 'string' && probe === depositAmount
+            ? new BigNumber(fromSmallestUnits(minimumOut, settleDecimals)).multipliedBy(ours).decimalPlaces(settleDecimals, BigNumber.ROUND_DOWN).toFixed()
+            : undefined;
 
     return {
         depositAsset: { coin: deposit.coin.toLowerCase(), network: deposit.network.toLowerCase() },
@@ -419,6 +427,7 @@ export async function getFlashnetPair(
         max: maxDepositAmount(bounds, depositDecimals, deposit, settle, rate),
         rate: rate.toFixed(),
         ...(fixedCost ? { fixedCost } : {}),
+        ...(minSettleAmount ? { minSettleAmount } : {}),
     };
 }
 

@@ -182,6 +182,24 @@ describe('getFlashnetPair', () => {
         expect(new BigNumber(pair.rate).toFixed(12)).toBe(venueRate.multipliedBy('0.9875').toFixed(12));
     });
 
+    it("carries the estimate's floor on what arrives at the user's size, less our share, and none at a probed size", async () => {
+        // The Lightning route on 2026-12-25 for 17.86 USDT: estimatedOut
+        // 31,962 sats, minimumAmountOut 31,798.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '31962', minimumAmountOut: '31798', feeBps: 60 }) });
+        const pair = await getFlashnetPair(USDT_TRON, asset('btc', 'lightning'), '17.86');
+        expect(estimateUrl()).toContain('destinationChain=lightning');
+        expect(estimateUrl()).toContain('amount=17860000');
+        expect(pair.minSettleAmount).toBe(new BigNumber('0.00031798').multipliedBy('0.9875').decimalPlaces(8, BigNumber.ROUND_DOWN).toFixed());
+
+        // Priced at the route floor, not at the user's size: the floor stated
+        // there is not theirs.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '8530', minimumAmountOut: '8400' }) });
+        expect((await getFlashnetPair(USDT_TRON, BTC)).minSettleAmount).toBeUndefined();
+        // An estimate that states none gives none.
+        byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '31962' }) });
+        expect((await getFlashnetPair(USDT_TRON, asset('btc', 'lightning'), '17.86')).minSettleAmount).toBeUndefined();
+    });
+
     it('sets the minimum to what the route takes, not to the size we recommend', async () => {
         byUrl({ charge: measured, limits: ok(tronLimitsBody()), estimate: ok({ estimatedOut: '122000' }) });
         const pair = await getFlashnetPair(USDT_TRON, BTC);

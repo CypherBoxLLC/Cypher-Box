@@ -65,6 +65,30 @@ export function describeNotReady(
     }
 }
 
+/**
+ * The Lightning route's real floor, once Flashnet has refused an amount as
+ * too small without saying how small is too small.
+ *
+ * Flashnet's `amount_too_small` on that route carries no bounds (measured
+ * 2026-12-25: exact-out 30,000 sats refused bare, 33,300 priced), so the
+ * floor is found by pricing the route at rising sizes (getFlashnetPair's
+ * probe) and told here in the user's terms: USDT when they fixed the USDT,
+ * the payout in sats and USDT when an invoice fixed the sats.
+ */
+export function describeLightningFloor(pair: { readonly min: string; readonly rate: string }, exactOut: boolean): QuoteRefusal {
+    const usdt = formatUsdtExact(pair.min);
+    if (!exactOut) {
+        return { message: `The smallest swap to a Lightning wallet right now is about ${usdt} USDT. Enter a larger amount.`, action: 'change_amount' };
+    }
+    const sats = new BigNumber(pair.min).multipliedBy(pair.rate).shiftedBy(8).integerValue(BigNumber.ROUND_CEIL);
+    const payout = sats.isFinite() && sats.isGreaterThan(0) ? `about ${formatSats(sats.toFixed())} sats (${usdt} USDT)` : `about ${usdt} USDT`;
+    return { message: `The smallest Lightning payout right now is ${payout}. Use a larger invoice.`, action: 'change_destination' };
+}
+
+/** Whether a quote refusal is a size refusal that named no floor, which the Lightning route is known to send. */
+export const isBareSizeRefusal = (error: unknown): boolean =>
+    error instanceof AmountOutOfRangeError && error.min === undefined && error.max === undefined;
+
 /** Why asking for a quote failed. */
 export function describeQuoteError(error: unknown, exactOut: boolean): QuoteRefusal {
     if (error instanceof TronSendError) {

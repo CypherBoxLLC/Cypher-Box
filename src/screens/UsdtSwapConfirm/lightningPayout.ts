@@ -16,7 +16,10 @@
  * not take a dependency on the Lightning rails to send a stablecoin.
  */
 
+import BigNumber from "bignumber.js";
+
 import { getStrikeProfile } from "@Cypher/api/strikeAPIs";
+import type { ChainSwapPair } from "@Cypher/services/chainSwap/types";
 import { getLightningSwapProvider } from "@Cypher/services/lightningSwap";
 import { strikeReceiveProblem } from "@Cypher/services/lightningSwap/providers/strikeReceive";
 
@@ -53,21 +56,81 @@ export function payoutBoundProblem(wallet: LightningPayoutWallet, sats: number):
     return null;
 }
 
+export type SwapPayoutInvoice = {
+    readonly bolt11: string;
+    /**
+     * True when the invoice names no amount, so the swap is quoted exact-in
+     * from the user's USDT and the payout is whatever that buys. False when
+     * the rail could only write a sized invoice, which the swap then pays
+     * exactly, quoted exact-out.
+     */
+    readonly open: boolean;
+};
+
+/** Whether this wallet can write an invoice with the amount left open. */
+export function offersOpenInvoice(wallet: LightningPayoutWallet): boolean {
+    return typeof getLightningSwapProvider(wallet).createOpenInvoice === 'function';
+}
+
+export type LightningPayoutFigures = {
+    /** What the USDT buys at the route's rate, in bitcoin. Decimal string. */
+    readonly receiveBtc: string;
+    /** Whole sats the invoice is written for where the rail sizes it; null for an open invoice. */
+    readonly invoiceSats: number | null;
+    /** The least that would arrive, whole sats, when the route states it and the invoice is open. */
+    readonly atLeastSats: string | null;
+    /** The route's smallest deposit in USDT when `usdt` is under it, else null. */
+    readonly floorUsdt: string | null;
+};
+
 /**
- * A BOLT11 invoice on that wallet for `sats`.
+ * The figures the review shows once a Lightning wallet is picked, from the
+ * Lightning route's own pricing rather than the card's on-chain one.
  *
- * The amount has to be named, because neither rail offers an open invoice, so
- * the swap is priced backwards from it: the quote works out the USDT it takes
- * and the review screen shows that before anything is paid.
+ * The two routes differ: measured on 2026-12-25 the Lightning route's floor
+ * and rate were not the on-chain route's, and an invoice sized from the
+ * on-chain rate asked Flashnet for a payout it refused. So the rate, the
+ * payout and the minimum all come from the pair of the route that will be
+ * booked. An open invoice shows the route's "at least" where it states one;
+ * a sized invoice is written for the whole sats the rate gives.
+ */
+export function lightningPayoutFigures(pair: ChainSwapPair, usdt: string, open: boolean): LightningPayoutFigures {
+    const sent = new BigNumber(usdt);
+    const receive = sent.multipliedBy(pair.rate).decimalPlaces(8, BigNumber.ROUND_DOWN);
+    const sats = receive.shiftedBy(8).integerValue(BigNumber.ROUND_DOWN);
+    const floor = sent.isLessThan(pair.min) ? pair.min : null;
+    return {
+        receiveBtc: receive.toFixed(),
+        invoiceSats: open ? null : sats.toNumber(),
+        atLeastSats:
+            open && pair.minSettleAmount
+                ? new BigNumber(pair.minSettleAmount).shiftedBy(8).integerValue(BigNumber.ROUND_DOWN).toFixed()
+                : null,
+        floorUsdt: floor,
+    };
+}
+
+/**
+ * A BOLT11 invoice on that wallet for the swap's payout.
+ *
+ * Open where the rail allows it (Strike), so the user's USDT is the amount
+ * and Flashnet quotes exact-in, the route that takes small swaps: measured
+ * on 2026-12-25, exact-out on the Lightning route refused payouts under
+ * about 31,000 sats while exact-in priced 16.5 USDT. Sized for `sats` where
+ * the rail cannot leave the amount open (the Bark Vault's HTLC needs it,
+ * CoinOS has not been checked), and the quote then works backwards from it.
  *
  * Throws with a message safe to show. An invoice the rail gives a short expiry
  * is not rejected here: the quote step classifies it and refuses one with less
  * than ten minutes left, which is the same rule a pasted invoice gets.
  */
-export async function invoiceForSwapPayout(wallet: LightningPayoutWallet, sats: number): Promise<string> {
-    const bound = payoutBoundProblem(wallet, sats);
-    if (bound) throw new Error(bound);
+export async function invoiceForSwapPayout(wallet: LightningPayoutWallet, sats: number): Promise<SwapPayoutInvoice> {
     const provider = getLightningSwapProvider(wallet);
+    const open = typeof provider.createOpenInvoice === 'function';
+    if (!open) {
+        const bound = payoutBoundProblem(wallet, sats);
+        if (bound) throw new Error(bound);
+    }
     if (!provider.isAvailable()) {
         throw new Error(`${provider.displayName} is not connected right now.`);
     }
@@ -79,9 +142,9 @@ export async function invoiceForSwapPayout(wallet: LightningPayoutWallet, sats: 
         const problem = strikeReceiveProblem(await getStrikeProfile().catch(() => null));
         if (problem) throw new Error(problem);
     }
-    const bolt11 = await provider.createInvoice(sats, 'Swap USDT to bitcoin');
+    const bolt11 = open ? await provider.createOpenInvoice!() : await provider.createInvoice(sats, 'Swap USDT to bitcoin');
     if (!bolt11 || typeof bolt11 !== 'string') {
         throw new Error(`${provider.displayName} did not give an invoice to pay into. Try again.`);
     }
-    return bolt11;
+    return { bolt11, open };
 }

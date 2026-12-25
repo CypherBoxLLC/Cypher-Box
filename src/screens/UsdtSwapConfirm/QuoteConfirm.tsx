@@ -7,7 +7,8 @@ import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton } from "@Cypher/components";
 import { dispatchReset, resetAndNavigate } from "@Cypher/helpers/navigation";
 import { resolveHotVaultTronAccount, tronTransferSignerForWallet } from "@Cypher/services/tron/account";
-import { type PreparedUsdtConversion, prepareUsdtConversion } from "@Cypher/services/tron/conversion";
+import { getFlashnetPair } from "@Cypher/api/flashnetAPIs";
+import { type PreparedUsdtConversion, USDT_ON_TRON, prepareUsdtConversion } from "@Cypher/services/tron/conversion";
 import { formatUsdtExact } from "@Cypher/services/tron/format";
 import {
     classifySwapDestination,
@@ -16,7 +17,7 @@ import {
     labelForSwapDestination,
     planUsdtSwap,
 } from "@Cypher/services/tron/swapDestination";
-import { describeNotReady, describeQuoteError, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
+import { describeLightningFloor, describeNotReady, describeQuoteError, isBareSizeRefusal, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
 import useAuthStore from "@Cypher/stores/authStore";
 import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
@@ -202,7 +203,20 @@ export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) 
             );
         } catch (error) {
             if (run !== quoteRun.current) return;
-            setQuote({ kind: 'refused', refusal: describeQuoteError(error, exactOut) });
+            let refusal = describeQuoteError(error, exactOut);
+            // The Lightning route refuses a small swap without saying how
+            // small is too small. Price the route once to find its floor, so
+            // the user hears a number rather than "a different amount".
+            if (isBareSizeRefusal(error) && plan.settle.network === 'lightning') {
+                try {
+                    const pair = await getFlashnetPair(USDT_ON_TRON, plan.settle, exactOut ? undefined : plan.amount);
+                    if (run !== quoteRun.current) return;
+                    refusal = describeLightningFloor(pair, exactOut);
+                } catch {
+                    // The generic line stands.
+                }
+            }
+            setQuote({ kind: 'refused', refusal });
         }
     }, [destination, plan, account, exactOut]);
 

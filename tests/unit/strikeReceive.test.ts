@@ -95,6 +95,24 @@ describe("telling Strike's refusal to write an invoice", () => {
     });
 });
 
+describe('the Strike rail writing an open invoice', () => {
+    it('sends no amount, lands in the bitcoin balance, and gives an outside payer an hour', async () => {
+        mockCreateInvoice.mockResolvedValue({ bolt11: { invoice: 'lnbc1openinvoice' } });
+        await expect(strikeProvider.createOpenInvoice!()).resolves.toBe('lnbc1openinvoice');
+        expect(mockCreateInvoice).toHaveBeenLastCalledWith({
+            bolt11: { expiryInSeconds: 3600 },
+            targetCurrency: 'BTC',
+        });
+        expect(mockCreateInvoice.mock.calls[0][0].bolt11).not.toHaveProperty('amount');
+    });
+
+    it('tells a refusal in our words and logs it without an amount', async () => {
+        mockCreateInvoice.mockResolvedValue({ data: { status: 422, code: 'INVALID_RECIPIENT', message: 'Recipient is currently unable to receive payments' } });
+        await expect(strikeProvider.createOpenInvoice!()).rejects.toThrow(t.strike_cannot_receive);
+        expect(mockRecordEvent).toHaveBeenCalledWith({ kind: 'swap-refused', wallet: 'strike', code: 'INVALID_RECIPIENT', text: t.strike_cannot_receive });
+    });
+});
+
 describe('the strings', () => {
     const read = (name: string) =>
         JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'loc', name), 'utf8')).cypherbox.services.lightning_swap as Record<string, string>;
