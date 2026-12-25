@@ -269,8 +269,16 @@ export default function SwapAmount() {
 
         // Resolve sats vs fiat from the keyboard's input mode. Display
         // values for the success screen come from these.
-        const satsAmount = isSats ? amount : Number(usd);
+        //
+        // In fiat mode the sat equivalent carries two decimals (1234.57). The
+        // rails move whole sats, so settle on one whole number here: the swap,
+        // its invoice check and the success screen all use the same one.
+        const satsAmount = Math.round(isSats ? amount : Number(usd));
         const fiatAmount = isSats ? Number(usd) : amount;
+        if (!(satsAmount > 0)) {
+            SimpleToast.show(loc.cypherbox.payments.common.enter_amount, SimpleToast.SHORT);
+            return;
+        }
 
         setLoading(true);
         try {
