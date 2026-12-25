@@ -51,19 +51,15 @@ function satsToBtcString(sats: number): string {
 }
 
 /**
- * Ask Strike for a bolt11: sized when `amount` is given, open when it is
- * null. Cypher Box lands the swapped funds in the user's Strike Bitcoin
- * balance as BTC/sats, never fiat (`targetCurrency: 'BTC'`); Strike's
- * receive-side fiat auto-conversion is not used anywhere in Cypher Box.
+ * Ask Strike for a bolt11 for `amountSats`. Cypher Box lands the swapped
+ * funds in the user's Strike Bitcoin balance as BTC/sats, never fiat
+ * (`targetCurrency: 'BTC'`); Strike's receive-side fiat auto-conversion is
+ * not used anywhere in Cypher Box.
  */
-async function receiveInvoice(
-    amount: { amount: string; currency: 'BTC' } | null,
-    sourceId: LightningSwapProviderId | undefined,
-    amountSats: number | null,
-): Promise<string> {
+async function receiveInvoice(amountSats: number, sourceId: LightningSwapProviderId | undefined): Promise<string> {
     const response = await strikeCreateInvoice({
         bolt11: {
-            ...(amount ? { amount } : {}),
+            amount: { amount: satsToBtcString(amountSats), currency: 'BTC' },
             // Source-aware TTL. Fast custodial sources (Coinos) pay in
             // seconds, so 60s is fine and limits how long a stale invoice
             // stays payable. But an Ark send takes MINUTES (HTLC build + ASP
@@ -85,13 +81,7 @@ async function receiveInvoice(
         // told in our words. The code itself goes to the event log, where
         // support can find it.
         const refusal = describeStrikeReceiveRefusal(response);
-        recordEvent({
-            kind: 'swap-refused',
-            wallet: 'strike',
-            code: refusal.code ?? undefined,
-            text: refusal.message,
-            ...(amountSats !== null ? { sats: amountSats } : {}),
-        });
+        recordEvent({ kind: 'swap-refused', wallet: 'strike', code: refusal.code ?? undefined, text: refusal.message, sats: amountSats });
         throw new StrikeReceiveError(refusal);
     }
     return bolt11;
@@ -124,15 +114,7 @@ const strikeProvider: LightningSwapProvider = {
         // Encoding in BTC removes the round-trip entirely: the bolt11 carries
         // exactly `amountSats`, and with `targetCurrency: 'BTC'` Strike credits
         // the user's Bitcoin balance with those sats (no fiat conversion).
-        const amountBtc = satsToBtcString(amountSats);
-        return receiveInvoice({ amount: amountBtc, currency: 'BTC' }, sourceId, amountSats);
-    },
-
-    async createOpenInvoice(sourceId) {
-        // No amount: Strike writes a zero-amount bolt11, and the payer sets
-        // the sats. Used by a USDT swap quoted exact-in, whose payout is
-        // whatever the USDT buys at settlement.
-        return receiveInvoice(null, sourceId, null);
+        return receiveInvoice(amountSats, sourceId);
     },
 
     async payInvoice(bolt11 /* amountSats unused — see below */, _amountSats /* memo */): Promise<LightningSwapResult> {

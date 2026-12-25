@@ -1,45 +1,15 @@
 /**
- * Whether a Strike account can take a Lightning payment in, and what Strike
- * means when it refuses to write an invoice.
+ * What Strike means when it refuses to write an invoice.
  *
- * From a phone run on 2026-12-25: a USDT swap paying into Strike failed at the
- * review with Strike's raw API text, "Recipient is currently unable to receive
- * payments". That is Strike's 422 INVALID_RECIPIENT answer to a receive
- * request, and the account's own profile had said as much beforehand
- * (`canReceive: false`). So the account is asked first, and a refusal that
- * still comes back is told in our words, with Strike's code kept for the
- * event log and support.
+ * From a phone run on 2026-12-25: a swap paying into Strike failed with
+ * Strike's raw API text, "Recipient is currently unable to receive payments",
+ * its 422 INVALID_RECIPIENT answer to a receive request. The Lightning swap
+ * engine still asks Strike for invoices, so a refusal is told in our words,
+ * with Strike's code kept for the event log and support.
  *
  * Pure, so the readings can be tested against Strike's documented shapes.
  */
 import loc from '../../../../loc';
-
-/** The part of GET /accounts/profile this reads. */
-export type StrikeProfileReceive = {
-    readonly canReceive?: boolean;
-    readonly currencies?: ReadonlyArray<{
-        readonly currency?: string;
-        readonly isAvailable?: boolean;
-        readonly isInvoiceable?: boolean;
-    }>;
-};
-
-/**
- * Why this account cannot receive bitcoin over Lightning right now, or null
- * when it can.
- *
- * Only a plain "no" counts: a profile that is missing, or that leaves the
- * fields out, is not read as a refusal, since the receive request itself
- * will say so and the mapping below tells it.
- */
-export function strikeReceiveProblem(profile: StrikeProfileReceive | null | undefined): string | null {
-    if (!profile) return null;
-    const t = loc.cypherbox.services.lightning_swap;
-    if (profile.canReceive === false) return t.strike_cannot_receive;
-    const btc = profile.currencies?.find((c) => c.currency === 'BTC');
-    if (btc && (btc.isInvoiceable === false || btc.isAvailable === false)) return t.strike_cannot_receive;
-    return null;
-}
 
 /** Strike's codes on a receive request that mean something to the user (422 responses). */
 export type StrikeReceiveCode = 'INVALID_RECIPIENT' | 'AMOUNT_TOO_LOW' | 'AMOUNT_TOO_HIGH';

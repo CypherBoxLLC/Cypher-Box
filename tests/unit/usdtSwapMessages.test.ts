@@ -231,7 +231,7 @@ describe('describeUsdtSwap', () => {
         // Other payouts, and a pasted destination, say nothing of the kind.
         expect(describeUsdtSwap(record({}, 'settling')).notice).toBeUndefined();
         expect(
-            describeUsdtSwap(record({ request: { usdtAmount: '150', destination: 'x', payout: 'strike' } }, 'settling')).notice,
+            describeUsdtSwap(record({ request: { usdtAmount: '150', destination: 'x', payout: 'coinos' } }, 'settling')).notice,
         ).toBeUndefined();
     });
 

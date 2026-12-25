@@ -1,11 +1,9 @@
 /**
- * A Strike account that cannot receive, and Strike's refusals to write an
- * invoice, told in our words.
+ * Strike's refusals to write an invoice, told in our words. The Lightning
+ * swap engine still asks Strike for invoices when bitcoin moves between
+ * wallets, so these matter even though a USDT swap no longer pays into Strike.
  *
  * What this protects:
- *   - A profile with canReceive false, or a BTC entry that is not
- *     invoiceable, is a refusal before any request goes out; a missing or
- *     silent profile is not.
  *   - Strike's 422 codes INVALID_RECIPIENT, AMOUNT_TOO_LOW and
  *     AMOUNT_TOO_HIGH each get their own line; any other answer gets the
  *     generic one; the code is kept on the error for the log.
@@ -20,7 +18,7 @@ import path from 'path';
 
 import loc from '../../loc';
 import strikeProvider from '../../src/services/lightningSwap/providers/strike';
-import { StrikeReceiveError, describeStrikeReceiveRefusal, strikeReceiveProblem } from '../../src/services/lightningSwap/providers/strikeReceive';
+import { StrikeReceiveError, describeStrikeReceiveRefusal } from '../../src/services/lightningSwap/providers/strikeReceive';
 
 const mockCreateInvoice = jest.fn();
 const mockRecordEvent = jest.fn();
@@ -44,22 +42,6 @@ const t = loc.cypherbox.services.lightning_swap;
 beforeEach(() => {
     mockCreateInvoice.mockReset();
     mockRecordEvent.mockReset();
-});
-
-describe('reading whether a Strike account can receive', () => {
-    it('refuses on canReceive false, or a BTC entry that is not invoiceable or not available', () => {
-        expect(strikeReceiveProblem({ canReceive: false })).toBe(t.strike_cannot_receive);
-        expect(strikeReceiveProblem({ canReceive: true, currencies: [{ currency: 'BTC', isInvoiceable: false }] })).toBe(t.strike_cannot_receive);
-        expect(strikeReceiveProblem({ canReceive: true, currencies: [{ currency: 'BTC', isAvailable: false }] })).toBe(t.strike_cannot_receive);
-    });
-
-    it('lets an account through that says it can receive, or says nothing', () => {
-        expect(strikeReceiveProblem({ canReceive: true, currencies: [{ currency: 'BTC', isInvoiceable: true, isAvailable: true }] })).toBeNull();
-        expect(strikeReceiveProblem({ canReceive: true, currencies: [{ currency: 'USD', isInvoiceable: false }] })).toBeNull();
-        expect(strikeReceiveProblem({})).toBeNull();
-        expect(strikeReceiveProblem(null)).toBeNull();
-        expect(strikeReceiveProblem(undefined)).toBeNull();
-    });
 });
 
 describe("telling Strike's refusal to write an invoice", () => {
@@ -92,24 +74,6 @@ describe("telling Strike's refusal to write an invoice", () => {
             text: t.strike_cannot_receive,
             sats: 53032,
         });
-    });
-});
-
-describe('the Strike rail writing an open invoice', () => {
-    it('sends no amount, lands in the bitcoin balance, and gives an outside payer an hour', async () => {
-        mockCreateInvoice.mockResolvedValue({ bolt11: { invoice: 'lnbc1openinvoice' } });
-        await expect(strikeProvider.createOpenInvoice!()).resolves.toBe('lnbc1openinvoice');
-        expect(mockCreateInvoice).toHaveBeenLastCalledWith({
-            bolt11: { expiryInSeconds: 3600 },
-            targetCurrency: 'BTC',
-        });
-        expect(mockCreateInvoice.mock.calls[0][0].bolt11).not.toHaveProperty('amount');
-    });
-
-    it('tells a refusal in our words and logs it without an amount', async () => {
-        mockCreateInvoice.mockResolvedValue({ data: { status: 422, code: 'INVALID_RECIPIENT', message: 'Recipient is currently unable to receive payments' } });
-        await expect(strikeProvider.createOpenInvoice!()).rejects.toThrow(t.strike_cannot_receive);
-        expect(mockRecordEvent).toHaveBeenCalledWith({ kind: 'swap-refused', wallet: 'strike', code: 'INVALID_RECIPIENT', text: t.strike_cannot_receive });
     });
 });
 

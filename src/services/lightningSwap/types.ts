@@ -96,9 +96,9 @@ export interface LightningSwapProvider {
      * A BOLT11 invoice that leaves the amount open, for a payer that sets
      * it: Flashnet paying out a USDT swap quoted exact-in, where the sats
      * follow from the USDT and are not known when the invoice is written.
-     * Only a rail whose invoices can carry no amount offers this; the Bark
-     * Vault's cannot (the HTLC needs the amount), so it leaves it out and
-     * the swap is quoted exact-out against a sized invoice instead.
+     * Only a rail whose invoices can carry no amount offers this (CoinOS);
+     * the Bark Vault's cannot (its invoice carries the amount), so it leaves
+     * it out and the swap is quoted exact-out against a sized invoice.
      */
     createOpenInvoice?(sourceId?: LightningSwapProviderId): Promise<string>;
 

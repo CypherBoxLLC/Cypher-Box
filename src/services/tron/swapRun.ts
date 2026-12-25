@@ -106,7 +106,7 @@ export type UsdtSaleDetails = {
 };
 
 /** The wallet of this app the user picked to receive the bitcoin from a swap. */
-export type UsdtSwapPayout = 'ark' | 'coinos' | 'strike' | 'hot' | 'cold';
+export type UsdtSwapPayout = 'ark' | 'coinos' | 'hot' | 'cold';
 
 export type UsdtSwapRecord = {
     /** The quote's id, which names the swap for its whole life. */

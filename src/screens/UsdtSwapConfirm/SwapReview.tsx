@@ -39,7 +39,7 @@ import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import loc from "../../../loc";
-import { invoiceForSwapPayout, isLightningPayoutWallet, lightningPayoutFigures, offersOpenInvoice } from "./lightningPayout";
+import { invoiceForSwapPayout, isLightningPayoutWallet, isSwapPayoutWallet, lightningPayoutFigures, offersOpenInvoice } from "./lightningPayout";
 import type { VaultSale } from "../UsdtSwapCapsules/coverage";
 import { strikeBitcoinSats } from "./strikeBalance";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
@@ -99,8 +99,11 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     const { wallets } = useContext(BlueStorageContext);
     const wallets_ = useAvailableSwapWallets();
     const buying = isBuyingBitcoin(direction);
-    // Strike pays a sale over Lightning; receiving into it comes separately.
-    const offered = wallets_;
+    // Buying, Strike is not offered: its users buy bitcoin inside Strike for
+    // less than this route costs, and the coins would still sit with a
+    // custodian. The route is for landing bitcoin in self-custody, with CoinOS
+    // as the custodial Lightning option. Strike still pays a sale.
+    const offered = useMemo(() => (buying ? wallets_.filter(isSwapPayoutWallet) : wallets_), [buying, wallets_]);
 
     // Selling, only a wallet that holds the bitcoin can pay, and only one that
     // holds more than the amount, since every source pays its fee on top.
@@ -445,9 +448,6 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 )}
                 {!buying && wallet === 'strike' && available.includes('strike') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_rail_note}</Text>
-                )}
-                {buying && wallet === 'strike' && available.includes('strike') && (
-                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_payout_note}</Text>
                 )}
                 {buying && wallet === 'ark' && available.includes('ark') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.bark_payout_note}</Text>
