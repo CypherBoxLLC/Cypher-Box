@@ -23,6 +23,7 @@ import type {
 } from '../types';
 import { PaymentPendingError } from '../types';
 import { register } from '../registry';
+import { CoinosPaymentError, describeCoinosPaymentRefusal } from './coinosRefusal';
 import loc from '../../../../loc';
 
 /**
@@ -157,7 +158,11 @@ const coinosProvider: LightningSwapProvider = {
                     String(loc.formatString(loc.cypherbox.services.lightning_swap.coinos_insufficient, { short: required - balance, amount: amountSats, fee, required, balance, safe: safeMax })),
                 );
             }
-            throw new Error(parsed.message ?? loc.cypherbox.services.lightning_swap.coinos_payment_failed);
+            // Anything else CoinOS refused is told in our words, with its
+            // text kept on the error and its kind in the event log.
+            const refusal = describeCoinosPaymentRefusal(parsed.message);
+            recordEvent({ kind: 'swap-refused', wallet: 'coinos', code: refusal.kind.toUpperCase(), text: refusal.message, sats: amountSats });
+            throw new CoinosPaymentError(refusal);
         }
         recordEvent({ kind: 'ln-sent', wallet: 'coinos', sats: amountSats });
         return {

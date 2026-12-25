@@ -41,6 +41,7 @@ import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import loc from "../../../loc";
 import { invoiceForSwapPayout, isLightningPayoutWallet, isSwapPayoutWallet, lightningPayoutFigures, offersOpenInvoice } from "./lightningPayout";
 import type { VaultSale } from "../UsdtSwapCapsules/coverage";
+import { coinosSpendableSats } from "./coinosBalance";
 import { strikeBitcoinSats } from "./strikeBalance";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
 import WalletPicker, { WALLET_LABEL, type SwapWallet, useAvailableSwapWallets } from "./WalletPicker";
@@ -107,11 +108,25 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
 
     // Selling, only a wallet that holds the bitcoin can pay, and only one that
     // holds more than the amount, since every source pays its fee on top.
-    // CoinOS keeps the user's sats elsewhere, so it never sells.
     const saleCandidates = useMemo(
         () => offered.filter(isBitcoinSaleSource),
         [offered],
     );
+    // CoinOS keeps its balance on its server, so it is asked once here. Until
+    // it answers, or if it cannot, CoinOS is offered and the sale screen
+    // checks the exact figure before anything is paid.
+    const [coinosSats, setCoinosSats] = useState<number | null>(null);
+    const askCoinos = !buying && saleCandidates.includes('coinos');
+    useEffect(() => {
+        if (!askCoinos) return undefined;
+        let alive = true;
+        void coinosSpendableSats().then((sats) => {
+            if (alive) setCoinosSats(sats);
+        });
+        return () => {
+            alive = false;
+        };
+    }, [askCoinos]);
     const available = useMemo(() => {
         if (buying) return offered;
         const sats = new BigNumber(sendAmount).shiftedBy(8).integerValue(BigNumber.ROUND_CEIL).toNumber();
@@ -124,12 +139,15 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             if (source === 'strike') {
                 return { source, spendableSats: strikeBitcoinSats(strikeUser) };
             }
+            if (source === 'coinos') {
+                return { source, spendableSats: coinosSats ?? Number.MAX_SAFE_INTEGER };
+            }
             const vault = findVaultWallet(source, wallets || [], ids);
             const balance = typeof vault?.getBalance === 'function' ? Number(vault.getBalance()) : 0;
             return { source, spendableSats: Number.isFinite(balance) ? balance : 0 };
         });
         return eligibleSaleSources(balances, sats);
-    }, [buying, offered, saleCandidates, sendAmount, walletID, coldStorageWalletID, wallets, isArkAuth, arkBalance, arkBalanceDetail, strikeUser]);
+    }, [buying, offered, saleCandidates, sendAmount, walletID, coldStorageWalletID, wallets, isArkAuth, arkBalance, arkBalanceDetail, strikeUser, coinosSats]);
     const hiddenForBalance = !buying && available.length < saleCandidates.length;
 
     const navigation = useNavigation<any>();
@@ -250,11 +268,12 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     const onContinue = async () => {
         if (!wallet || askingRef.current) return;
         if (!buying) {
-            if (wallet === 'ark' || wallet === 'strike') {
-                // The Bark Vault's and Strike's quote and payment are one
-                // screen each, as QuoteConfirm is for a deposit: it books the
-                // quote, prices the send and pays on one tap. Pushed, so this
-                // screen's own params are not rewritten underneath it.
+            if (wallet === 'ark' || wallet === 'strike' || wallet === 'coinos') {
+                // The Bark Vault's and the Lightning accounts' quote and
+                // payment are one screen each, as QuoteConfirm is for a
+                // deposit: it books the quote, prices the send and pays on one
+                // tap. Pushed, so this screen's own params are not rewritten
+                // underneath it.
                 if (!account) {
                     setProblem(loc.cypherbox.usdt_sale.no_tron_address);
                     return;
@@ -262,9 +281,7 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 navigation.push('UsdtSwapConfirm', { direction, sendAmount, receiveAmount, rate, saleSource: wallet });
                 return;
             }
-            // The on-chain vaults sell through their own send. A refund goes
-            // back to the wallet the bitcoin left, and CoinOS has no durable
-            // address to send one to, so there is nothing to quote with.
+            // The on-chain vaults sell through their own send.
             if (!isVaultPayoutWallet(wallet)) {
                 setProblem(`Selling bitcoin from ${WALLET_LABEL[wallet]} is not available yet.`);
                 return;
@@ -448,6 +465,9 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                 )}
                 {!buying && wallet === 'strike' && available.includes('strike') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.strike_rail_note}</Text>
+                )}
+                {!buying && wallet === 'coinos' && available.includes('coinos') && (
+                    <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.coinos_rail_note}</Text>
                 )}
                 {buying && wallet === 'ark' && available.includes('ark') && (
                     <Text style={[review.feeLabel, review.railNote]}>{loc.cypherbox.usdt_sale.bark_payout_note}</Text>

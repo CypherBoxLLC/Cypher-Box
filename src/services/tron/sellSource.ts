@@ -10,10 +10,10 @@
  *   - The Bark Vault pays through services/ark/send, which can pay a bitcoin
  *     address (a cooperative offboard) or a BOLT11 invoice. Both are one
  *     call, and this module makes it, with the amount the quote fixed.
- *   - A Strike account pays through the Strike rail of services/lightningSwap,
- *     the same one that moves sats between wallets: it can only pay a BOLT11
- *     invoice, so a Strike sale is always quoted on the Lightning route, with
- *     the account's own Lightning address as the refund target.
+ *   - A Strike or CoinOS account pays through its rail of services/lightningSwap,
+ *     the same one that moves sats between wallets: a rail can only pay a
+ *     BOLT11 invoice, so such a sale is always quoted on the Lightning route,
+ *     with the account's own Lightning address as the refund target.
  *
  * Which rail the Bark Vault uses is a separate question from which rails
  * Flashnet offers. Flashnet's limits route does offer lightning:BTC to
@@ -56,17 +56,26 @@ const arkSend = () => require('../ark/send') as typeof import('../ark/send');
  */
 const lightningRails = () => require('../lightningSwap') as typeof import('../lightningSwap');
 
-/** The wallets that can sell bitcoin. CoinOS holds the user's sats elsewhere, so it cannot. */
-export type BitcoinSaleSource = 'hot' | 'cold' | 'ark' | 'strike';
+/** The wallets that can sell bitcoin: the three vaults and the two Lightning accounts. */
+export type BitcoinSaleSource = 'hot' | 'cold' | 'ark' | 'strike' | 'coinos';
 
 export const isBitcoinSaleSource = (wallet: string): wallet is BitcoinSaleSource =>
-    wallet === 'hot' || wallet === 'cold' || wallet === 'ark' || wallet === 'strike';
+    wallet === 'hot' || wallet === 'cold' || wallet === 'ark' || wallet === 'strike' || wallet === 'coinos';
 
 /**
  * The sources the swap runner pays itself, with the quote's invoice or
  * address. The on-chain vaults go through their own send screen instead.
  */
-export type RunnerSaleSource = Extract<BitcoinSaleSource, 'ark' | 'strike'>;
+export type RunnerSaleSource = Extract<BitcoinSaleSource, 'ark' | 'strike' | 'coinos'>;
+
+/** The accounts that pay a sale through their Lightning rail: Lightning only, one invoice, fee on top. */
+export type LightningSaleSource = Extract<BitcoinSaleSource, 'strike' | 'coinos'>;
+
+export const isLightningSaleSource = (source: BitcoinSaleSource): source is LightningSaleSource =>
+    source === 'strike' || source === 'coinos';
+
+/** The account as the messages name it. */
+export const LIGHTNING_SALE_NAME: Readonly<Record<LightningSaleSource, string>> = { strike: 'Strike', coinos: 'CoinOS' };
 
 /** How the Bark Vault pays the deposit. */
 export type ArkDepositRail = 'lightning' | 'onchain';
@@ -119,9 +128,9 @@ export function chooseArkDepositRail(input: {
     return input.lightningOffered && isLightningRefundTarget(input.lightningRefundTarget) ? 'lightning' : 'onchain';
 }
 
-/** The asset a quote must be booked with for this source and rail. Strike pays Lightning only. */
+/** The asset a quote must be booked with for this source and rail. The Lightning accounts pay Lightning only. */
 export function depositAssetForSale(source: BitcoinSaleSource, rail: ArkDepositRail = 'onchain'): ChainAsset {
-    if (source === 'strike') return LIGHTNING_BTC_DEPOSIT;
+    if (isLightningSaleSource(source)) return LIGHTNING_BTC_DEPOSIT;
     return source === 'ark' && rail === 'lightning' ? LIGHTNING_BTC_DEPOSIT : ONCHAIN_BTC_DEPOSIT;
 }
 
@@ -274,73 +283,97 @@ export async function payBitcoinSaleFromArk(
 }
 
 /* ------------------------------------------------------------------ */
-/* Paying from a Strike account                                        */
+/* Paying from a Lightning account: Strike or CoinOS                   */
 /* ------------------------------------------------------------------ */
 
-export type StrikeSaleDeps = {
-    /** Whether the Strike rail is connected and allowed here. */
+export type LightningSaleDeps = {
+    /** Whether the account's rail is connected and allowed here. */
     readonly available: () => boolean;
     /** Pay a BOLT11 invoice for exactly its amount; the rail's own result. */
     readonly pay: (bolt11: string, amountSats: number) => Promise<LightningSwapResult>;
-    /** Sats to keep back for Strike's routing fee on top of the amount. */
+    /** Sats to keep back for the rail's routing fee on top of the amount. */
     readonly feeReserve: (amountSats: number) => Promise<number>;
     readonly now: () => number;
 };
 
-const STRIKE_DEPS: StrikeSaleDeps = {
-    available: () => lightningRails().getLightningSwapProvider('strike').isAvailable(),
-    pay: (bolt11, amountSats) => lightningRails().getLightningSwapProvider('strike').payInvoice(bolt11, amountSats),
-    feeReserve: async amountSats => {
-        const strike = lightningRails().getLightningSwapProvider('strike');
-        return strike.maxFeeReserve ? strike.maxFeeReserve(amountSats) : 0;
-    },
-    now: () => Date.now(),
-};
+/** Kept under its old name: the Strike path and its tests read it. */
+export type StrikeSaleDeps = LightningSaleDeps;
 
-/** The quote's invoice, or a refusal: a Strike sale is Lightning only, so anything else is a wrong quote. */
-export function strikeInvoiceForSale(prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress'>): string {
+/** The account's rail of services/lightningSwap, as the sale's dependencies. */
+export function lightningSaleDeps(source: LightningSaleSource): LightningSaleDeps {
+    const rail = () => lightningRails().getLightningSwapProvider(source);
+    return {
+        available: () => rail().isAvailable(),
+        pay: (bolt11, amountSats) => rail().payInvoice(bolt11, amountSats),
+        feeReserve: async amountSats => {
+            const provider = rail();
+            return provider.maxFeeReserve ? provider.maxFeeReserve(amountSats) : 0;
+        },
+        now: () => Date.now(),
+    };
+}
+
+/** The quote's invoice, or a refusal: a Lightning account's sale is Lightning only, so anything else is a wrong quote. */
+export function lightningInvoiceForSale(
+    prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress'>,
+    source: LightningSaleSource = 'strike',
+): string {
     const invoice = prepared.depositAddress.trim();
     if (railOfSale(prepared) !== 'lightning' || !/^lnbc/i.test(invoice)) {
-        throw new Error('Flashnet gave a quote with no Lightning invoice for Strike to pay');
+        throw new Error(`Flashnet gave a quote with no Lightning invoice for ${LIGHTNING_SALE_NAME[source]} to pay`);
     }
     return invoice;
 }
 
+/** The Strike-named reading, kept for the Strike path. */
+export const strikeInvoiceForSale = (prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress'>): string =>
+    lightningInvoiceForSale(prepared, 'strike');
+
 /**
- * What a Strike sale may cost on top of the deposit.
+ * What a Lightning account's sale may cost on top of the deposit.
  *
- * Strike names its routing fee only when it pays, so there is no quote to
- * show. This is the rail's own headroom figure, the one its Max button
- * keeps back, and the sale is refused when the deposit plus this headroom
- * exceeds the account's bitcoin balance. Whatever Strike does not spend
+ * Neither Strike nor CoinOS names its routing fee before it pays, so there
+ * is no quote to show. This is the rail's own headroom figure, the one its
+ * Max button keeps back (Strike's calibration and CoinOS's differ; each
+ * rail owns its own), and the sale is refused when the deposit plus this
+ * headroom exceeds the account's balance. Whatever the rail does not spend
  * stays in the account.
  */
-export async function estimateStrikeSaleReserve(
+export async function estimateLightningSaleReserve(
     prepared: Pick<PreparedBitcoinSale, 'depositSats'>,
-    deps: Pick<StrikeSaleDeps, 'feeReserve'> = STRIKE_DEPS,
+    source: LightningSaleSource = 'strike',
+    deps: Pick<LightningSaleDeps, 'feeReserve'> = lightningSaleDeps(source),
 ): Promise<{ reserveSats: number; grossAtMostSats: number }> {
     const reserveSats = Math.max(0, Math.ceil(await deps.feeReserve(prepared.depositSats)));
     return { reserveSats, grossAtMostSats: prepared.depositSats + reserveSats };
 }
 
+/** The Strike-named estimate, kept for the Strike path. */
+export const estimateStrikeSaleReserve = (
+    prepared: Pick<PreparedBitcoinSale, 'depositSats'>,
+    deps?: Pick<LightningSaleDeps, 'feeReserve'>,
+): Promise<{ reserveSats: number; grossAtMostSats: number }> => estimateLightningSaleReserve(prepared, 'strike', deps);
+
 /**
- * Pay the deposit from the Strike account.
+ * Pay the deposit from a Lightning account.
  *
- * The quote's invoice carries the exact amount, and Strike pays what the
+ * The quote's invoice carries the exact amount, and the rail pays what the
  * invoice says. Refused once the quote has expired, because the invoice dies
- * with it, and when Strike is not connected, before anything is asked of it.
+ * with it, and when the account is not connected, before anything is asked
+ * of it.
  *
- * Errors pass through from the rail. A PaymentPendingError means Strike took
- * the payment but could not say whether it settled; the caller must treat
- * that as unknown, never as a failure, and never pay again.
+ * Errors pass through from the rail. A PaymentPendingError means the rail
+ * took the payment but could not say whether it settled; the caller must
+ * treat that as unknown, never as a failure, and never pay again.
  */
-export async function payBitcoinSaleFromStrike(
+export async function payBitcoinSaleFromLightningAccount(
     prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress' | 'depositSats' | 'quote'>,
-    deps: Pick<StrikeSaleDeps, 'available' | 'pay' | 'now'> = STRIKE_DEPS,
+    source: LightningSaleSource,
+    deps: Pick<LightningSaleDeps, 'available' | 'pay' | 'now'> = lightningSaleDeps(source),
 ): Promise<{ id: string; feeSats: number | null }> {
-    const invoice = strikeInvoiceForSale(prepared);
+    const invoice = lightningInvoiceForSale(prepared, source);
     if (!deps.available()) {
-        throw new Error('Strike is not connected on this phone, so nothing was paid.');
+        throw new Error(`${LIGHTNING_SALE_NAME[source]} is not connected on this phone, so nothing was paid.`);
     }
     if (deps.now() >= prepared.quote.expiresAt.getTime()) {
         throw new Error('This quote has expired, and its invoice with it. Get a new quote.');
@@ -348,6 +381,12 @@ export async function payBitcoinSaleFromStrike(
     const paid = await deps.pay(invoice, prepared.depositSats);
     return { id: paid.id, feeSats: typeof paid.feeSats === 'number' ? paid.feeSats : null };
 }
+
+/** The Strike-named payment, kept for the Strike path. */
+export const payBitcoinSaleFromStrike = (
+    prepared: Pick<PreparedBitcoinSale, 'deposit' | 'depositAddress' | 'depositSats' | 'quote'>,
+    deps?: Pick<LightningSaleDeps, 'available' | 'pay' | 'now'>,
+): Promise<{ id: string; feeSats: number | null }> => payBitcoinSaleFromLightningAccount(prepared, 'strike', deps);
 
 /** Whether a payment error says the rail took the payment but cannot confirm it (see lightningSwap/types). */
 export const isSalePaymentPending = (error: unknown): boolean =>

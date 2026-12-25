@@ -32,6 +32,7 @@ import {
     type RunnerSaleSource,
     isSalePaymentPending,
     payBitcoinSaleFromArk,
+    payBitcoinSaleFromLightningAccount,
     payBitcoinSaleFromStrike,
     railOfSale,
 } from './sellSource';
@@ -169,6 +170,8 @@ export type UsdtSwapRunnerDeps = {
     readonly payArkSale: (prepared: PreparedBitcoinSale) => Promise<ArkSendResult>;
     /** Pay a sale's deposit, a Lightning invoice, from the Strike account. */
     readonly payStrikeSale: (prepared: PreparedBitcoinSale) => Promise<{ id: string; feeSats: number | null }>;
+    /** The same from the CoinOS account. */
+    readonly payCoinosSale: (prepared: PreparedBitcoinSale) => Promise<{ id: string; feeSats: number | null }>;
     /** Read an order once, to learn whether Flashnet has seen a deposit. */
     readonly readOrder: (order: ChainSwapOrder) => Promise<ChainSwapPollResult>;
     readonly now: () => number;
@@ -180,6 +183,7 @@ const DEFAULT_DEPS: UsdtSwapRunnerDeps = {
     settleTransfer: (txID, expirationMs) => awaitUsdtTransferOutcome(txID, expirationMs),
     payArkSale: prepared => payBitcoinSaleFromArk(prepared),
     payStrikeSale: prepared => payBitcoinSaleFromStrike(prepared),
+    payCoinosSale: prepared => payBitcoinSaleFromLightningAccount(prepared, 'coinos'),
     readOrder: order => requireChainSwapProvider('flashnet').pollShift(order),
     now: () => Date.now(),
 };
@@ -259,10 +263,27 @@ const NOTHING_MOVED = 'The deposit did not go out, so no USDT moved.';
 
 /** The wallet a sale pays from, as its messages name it. */
 const saleWallet = (source: BitcoinSaleSource): string =>
-    source === 'strike' ? 'Strike account' : source === 'hot' ? 'Hot Vault' : source === 'cold' ? 'Cold Vault' : 'Bark Vault';
+    source === 'strike'
+        ? 'Strike account'
+        : source === 'coinos'
+          ? 'CoinOS account'
+          : source === 'hot'
+            ? 'Hot Vault'
+            : source === 'cold'
+              ? 'Cold Vault'
+              : 'Bark Vault';
 
 const unknownCode = (source: BitcoinSaleSource): string =>
-    source === 'strike' ? 'STRIKE_SEND_UNKNOWN' : source === 'ark' ? 'ARK_SEND_UNKNOWN' : 'VAULT_SEND_UNKNOWN';
+    source === 'strike'
+        ? 'STRIKE_SEND_UNKNOWN'
+        : source === 'coinos'
+          ? 'COINOS_SEND_UNKNOWN'
+          : source === 'ark'
+            ? 'ARK_SEND_UNKNOWN'
+            : 'VAULT_SEND_UNKNOWN';
+
+const failedCode = (source: RunnerSaleSource): string =>
+    source === 'strike' ? 'STRIKE_SEND_FAILED' : source === 'coinos' ? 'COINOS_SEND_FAILED' : 'ARK_SEND_FAILED';
 
 const saleUnconfirmed = (source: BitcoinSaleSource): string =>
     `Could not confirm whether your ${saleWallet(source)} paid this swap. It may have, so do not sell this bitcoin again until this is settled. Check again once you are online.`;
@@ -365,7 +386,11 @@ export function createUsdtSwapRunner(
         const source = input.source ?? 'ark';
         try {
             const paid =
-                source === 'strike' ? await deps.payStrikeSale(input.prepared) : await deps.payArkSale(input.prepared);
+                source === 'strike'
+                    ? await deps.payStrikeSale(input.prepared)
+                    : source === 'coinos'
+                      ? await deps.payCoinosSale(input.prepared)
+                      : await deps.payArkSale(input.prepared);
             const record = store.get();
             if (!record || record.id !== id || !record.sale) return;
             // The wallet's send returned, so the deposit is on its way. Flashnet
@@ -386,7 +411,7 @@ export function createUsdtSwapRunner(
             const message = error instanceof Error && error.message ? error.message : '';
             if (isArkSendIndeterminate(error) || isSalePaymentPending(error)) {
                 // The payment may still be in flight: the Ark send could not
-                // tell, or Strike took it and cannot confirm it. Nothing is
+                // tell, or the account took it and cannot confirm it. Nothing is
                 // offered that could pay twice until Flashnet, or the user,
                 // settles it.
                 patch(id, {
@@ -400,7 +425,7 @@ export function createUsdtSwapRunner(
             patch(id, {
                 phase: 'not_sent',
                 sendError: {
-                    code: source === 'strike' ? 'STRIKE_SEND_FAILED' : 'ARK_SEND_FAILED',
+                    code: failedCode(source),
                     message: message || `The ${saleWallet(source)} did not pay. Nothing was sent.`,
                     remedy: 'retry',
                 },

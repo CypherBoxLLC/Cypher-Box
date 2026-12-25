@@ -85,6 +85,22 @@ describe('describeUsdtSwap for a sale', () => {
         expect(refunded.detail).not.toMatch(/Bark/);
     });
 
+    it('names a CoinOS account when CoinOS paid, in every step and in every ending', () => {
+        const coinos = sale({ phase: 'sending', sale: { ...sale().sale!, source: 'coinos', rail: 'lightning', feeSats: null } });
+        const view = describeUsdtSwap(coinos);
+        expect(view.title).toBe('Paying from your CoinOS account');
+        expect(view.detail).toMatch(/CoinOS account is paying 20,000 sats/);
+        expect(view.steps![0].label).toBe('Bitcoin sent from CoinOS account');
+        const refunded = describeUsdtSwap(sale({ phase: 'finished', sale: coinos.sale }, { status: 'refunded' }));
+        expect(refunded.detail).toMatch(/returned the bitcoin to your CoinOS account/);
+        expect(refunded.detail).not.toMatch(/Bark|Strike/);
+        const notSent = describeUsdtSwap(
+            sale({ phase: 'not_sent', sale: coinos.sale, sendError: { code: 'COINOS_SEND_FAILED', message: 'CoinOS refused.', remedy: 'retry' } }),
+        );
+        expect(notSent.title).toBe('Nothing was sent');
+        expect(notSent.detail).toContain('CoinOS refused.');
+    });
+
     it('names the Hot or Cold Vault when one of them paid, in every step', () => {
         const hot = describeUsdtSwap(sale({ sale: { source: 'hot', rail: 'onchain', depositSats: 23000, amountBtc: '0.00023', feeSats: 612, sendId: 'f'.repeat(64) } }));
         expect(hot.steps?.[0].label).toBe('Bitcoin sent from Hot Vault');

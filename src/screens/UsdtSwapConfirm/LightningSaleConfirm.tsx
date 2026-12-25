@@ -17,15 +17,16 @@ import {
     satsOfBitcoin,
 } from "@Cypher/services/tron/sellConversion";
 import {
+    type LightningSaleSource,
     assertSaleAmount,
     depositAssetForSale,
-    estimateStrikeSaleReserve,
+    estimateLightningSaleReserve,
     isLightningRefundTarget,
     knownLightningRefundTarget,
+    lightningInvoiceForSale,
     lightningRefundPrefill,
     normalizeLightningRefundTarget,
     saleTooSmallFloor,
-    strikeInvoiceForSale,
 } from "@Cypher/services/tron/sellSource";
 import { formatSats } from "@Cypher/services/tron/swapDestination";
 import { describeQuoteError, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
@@ -36,12 +37,13 @@ import { colors } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import Biometric from "../../../class/biometrics";
 import loc from "../../../loc";
+import { coinosSpendableSats } from "./coinosBalance";
 import { strikeBitcoinSats } from "./strikeBalance";
 import styles from "./styles";
 
 type Ready = {
     readonly prepared: PreparedBitcoinSale;
-    /** Sats kept back for Strike's routing fee, and the most that can leave. */
+    /** Sats kept back for the account's routing fee, and the most that can leave. */
     readonly reserveSats: number;
     readonly grossAtMostSats: number;
     /** The Lightning refund target the quote carries. */
@@ -57,6 +59,8 @@ type QuoteState =
 const SLOW_QUOTE_MS = 8_000;
 
 type Props = {
+    /** The account that pays: a Strike or a CoinOS account. */
+    readonly source: LightningSaleSource;
     /** The bitcoin to sell, as a decimal string, as the card worked it out. */
     readonly sendAmount: string;
     /** The card's indicative USDT figure, shown until the quote replaces it. */
@@ -64,6 +68,49 @@ type Props = {
 };
 
 const fmt = (text: string, values: Record<string, string | number>) => String(loc.formatString(text, values));
+
+/** The account's own wording: each has its own strings, so the Strike text stays as it was. */
+type SourceText = {
+    readonly wallet: string;
+    readonly from: string;
+    readonly feeReserve: string;
+    readonly leavesAtMost: string;
+    readonly feeNote: string;
+    readonly refundHint: string;
+    readonly refundRequired: string;
+    readonly grossExceeds: string;
+    readonly noAccount: string;
+    readonly belowMin: string;
+};
+
+function sourceText(source: LightningSaleSource): SourceText {
+    const t = loc.cypherbox.usdt_sale;
+    return source === 'strike'
+        ? {
+              wallet: t.wallet_strike,
+              from: t.from_strike,
+              feeReserve: t.strike_fee_reserve,
+              leavesAtMost: t.strike_leaves_at_most,
+              feeNote: t.strike_fee_note,
+              refundHint: t.strike_refund_hint,
+              refundRequired: t.strike_refund_required,
+              grossExceeds: t.strike_gross_exceeds,
+              noAccount: t.no_strike_account,
+              belowMin: t.strike_below_min,
+          }
+        : {
+              wallet: t.wallet_coinos,
+              from: t.from_coinos,
+              feeReserve: t.coinos_fee_reserve,
+              leavesAtMost: t.coinos_leaves_at_most,
+              feeNote: t.coinos_fee_note,
+              refundHint: t.coinos_refund_hint,
+              refundRequired: t.coinos_refund_required,
+              grossExceeds: t.coinos_gross_exceeds,
+              noAccount: t.no_coinos_account,
+              belowMin: t.coinos_below_min,
+          };
+}
 
 function Row({ label, value, emphasis = false }: { label: string; value: string; emphasis?: boolean }) {
     return (
@@ -77,11 +124,11 @@ function Row({ label, value, emphasis = false }: { label: string; value: string;
 }
 
 /** Why a sale could not be quoted, in the sale's own units. */
-function describeSaleError(error: unknown): QuoteRefusal {
+function describeSaleError(error: unknown, text: SourceText): QuoteRefusal {
     const t = loc.cypherbox.usdt_sale;
     if (error instanceof AmountOutOfRangeError) {
         if (error.min !== undefined) {
-            return { message: fmt(t.strike_below_min, { sats: formatSats(satsOfBitcoin(error.min)) }), action: 'change_amount' };
+            return { message: fmt(text.belowMin, { sats: formatSats(satsOfBitcoin(error.min)) }), action: 'change_amount' };
         }
         if (error.max !== undefined) {
             return { message: fmt(t.above_max, { btc: error.max }), action: 'change_amount' };
@@ -98,46 +145,56 @@ function describeSaleError(error: unknown): QuoteRefusal {
 }
 
 /**
- * Sell bitcoin from a Strike account: the quote, Strike's fee headroom, and
- * the one tap that pays.
+ * Sell bitcoin from a Lightning account, Strike or CoinOS: the quote, the
+ * account's fee headroom, and the one tap that pays.
  *
- * The Strike twin of ArkSaleConfirm, with one rail: Strike can only pay a
- * Lightning invoice, so the sale is always quoted on Flashnet's Lightning
- * route, and that route needs a Lightning refund address of the user's,
- * where Flashnet returns the sats if the Tron leg fails after Strike has
- * paid. The signed-in Strike handle is filled in; the field stays editable,
- * and a different address gets its own quote, since the refund target is
- * bound at booking. Blank is refused: without a refund target there is no
- * route for Strike.
+ * The account twin of ArkSaleConfirm, with one rail: the account can only
+ * pay a Lightning invoice, so the sale is always quoted on Flashnet's
+ * Lightning route, and that route needs a Lightning refund address of the
+ * user's, where Flashnet returns the sats if the Tron leg fails after the
+ * account has paid. The account's own address is filled in (its Strike
+ * handle, or its CoinOS username); the field stays editable, and a
+ * different address gets its own quote, since the refund target is bound at
+ * booking. Blank is refused: without a refund target there is no route.
  *
- * Strike names its routing fee only when it pays, so the screen shows the
- * rail's own headroom figure instead of a fee, and refuses a sale the
+ * Neither account names its routing fee before it pays, so the screen shows
+ * the rail's own headroom figure instead of a fee, and refuses a sale the
  * account could not cover with it. The price holds until broadcastBy, and
  * the invoice dies with the quote, so a late tap gets a new quote rather
  * than a failed payment. Swap now asks for biometrics where they are on,
- * then hands the sale to the runner, which records it before Strike pays.
+ * then hands the sale to the runner, which records it before the account
+ * pays. Strike's balance is in the auth store; CoinOS's is asked for.
  */
-export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) {
+export default function LightningSaleConfirm({ source, sendAmount, receiveAmount }: Props) {
     const navigation = useNavigation<any>();
-    const { walletID, isStrikeAuth, strikeMe, strikeUser, user } = useAuthStore();
+    const { walletID, isStrikeAuth, isAuth, strikeMe, strikeUser, user } = useAuthStore();
     const { wallets } = useContext(BlueStorageContext);
     const rememberedTarget = useUsdtSwapStore((state) => state.saleRefundTarget);
     const t = loc.cypherbox.usdt_sale;
+    const text = sourceText(source);
+    const signedIn = source === 'strike' ? !!isStrikeAuth : !!isAuth;
 
     // Memoised: the derivation runs BIP39's PBKDF2 over 2048 rounds.
     const account = useMemo(() => resolveHotVaultTronAccount(wallets, walletID), [wallets, walletID]);
-    const spendableSats = strikeBitcoinSats(strikeUser);
+    const strikeSats = strikeBitcoinSats(strikeUser);
+    /** The account's balance in sats, or null while unknown (CoinOS could not be read). */
+    const readSpendable = useCallback(
+        async (): Promise<number | null> => (source === 'strike' ? strikeSats : coinosSpendableSats()),
+        [source, strikeSats],
+    );
 
     const [quote, setQuote] = useState<QuoteState>({ kind: 'quoting' });
-    // The Strike handle first: a refund should land where the sats came
-    // from. The remembered address only when the account has no handle.
+    // The account's own address first: a refund should land where the sats
+    // came from. The remembered address only when the account has none.
+    const own = source === 'strike' ? { strikeUsername: strikeMe?.username } : { coinosUsername: user?.username };
+    const other = source === 'strike' ? { coinosUsername: user?.username } : { strikeUsername: strikeMe?.username };
     const [refundTyped, setRefundTyped] = useState(
         () =>
             knownLightningRefundTarget({
-                remembered: lightningRefundPrefill({ strikeUsername: strikeMe?.username }),
+                remembered: lightningRefundPrefill(own),
                 prefill: knownLightningRefundTarget({
                     remembered: rememberedTarget,
-                    prefill: lightningRefundPrefill({ coinosUsername: user?.username }),
+                    prefill: lightningRefundPrefill(other),
                 }),
             }) ?? '',
     );
@@ -157,17 +214,17 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
             setQuote({ kind: 'refused', refusal: { message: t.no_tron_address, action: 'none' } });
             return;
         }
-        if (!isStrikeAuth) {
-            setQuote({ kind: 'refused', refusal: { message: t.no_strike_account, action: 'none' } });
+        if (!signedIn) {
+            setQuote({ kind: 'refused', refusal: { message: text.noAccount, action: 'none' } });
             return;
         }
         if (!isLightningRefundTarget(target) || !target) {
-            setQuote({ kind: 'refused', refusal: { message: t.strike_refund_required, action: 'retry' } });
+            setQuote({ kind: 'refused', refusal: { message: text.refundRequired, action: 'retry' } });
             return;
         }
         setQuote({ kind: 'quoting' });
         try {
-            const deposit = depositAssetForSale('strike');
+            const deposit = depositAssetForSale(source);
             const pair = await getFlashnetPair(deposit, USDT_TRON_SETTLE, sendAmount);
             assertSaleAmount(sendAmount, pair);
             const prepared = await prepareBitcoinSale({
@@ -178,15 +235,19 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
             });
             if (run !== quoteRun.current) return;
             // Refused here, before anything is shown, if the quote is not one
-            // Strike can pay.
-            strikeInvoiceForSale(prepared);
-            const { reserveSats, grossAtMostSats } = await estimateStrikeSaleReserve(prepared);
+            // the account can pay.
+            lightningInvoiceForSale(prepared, source);
+            const { reserveSats, grossAtMostSats } = await estimateLightningSaleReserve(prepared, source);
             if (run !== quoteRun.current) return;
-            if (grossAtMostSats > spendableSats) {
+            // An unknown balance does not refuse: the account itself does,
+            // naming its figures, if it cannot cover the payment.
+            const spendableSats = await readSpendable();
+            if (run !== quoteRun.current) return;
+            if (spendableSats !== null && grossAtMostSats > spendableSats) {
                 setQuote({
                     kind: 'refused',
                     refusal: {
-                        message: fmt(t.strike_gross_exceeds, { spendable: formatSats(spendableSats), gross: formatSats(grossAtMostSats) }),
+                        message: fmt(text.grossExceeds, { spendable: formatSats(spendableSats), gross: formatSats(grossAtMostSats) }),
                         action: 'change_amount',
                     },
                 });
@@ -198,9 +259,9 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
             setQuote({ kind: 'ready', ready: { prepared, reserveSats, grossAtMostSats, refundTarget: target } });
         } catch (error) {
             if (run !== quoteRun.current) return;
-            setQuote({ kind: 'refused', refusal: describeSaleError(error) });
+            setQuote({ kind: 'refused', refusal: describeSaleError(error, text) });
         }
-    }, [account, isStrikeAuth, sendAmount, spendableSats, t]);
+    }, [account, signedIn, sendAmount, source, readSpendable, text, t]);
 
     // Book once, on opening. Not on the dependencies: the wallet list is
     // rebuilt as the app saves, and each rebuild would book another quote.
@@ -250,9 +311,9 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
             await whenUsdtSwapStoreReady();
             if (usdtSwapRunner.canStart()) {
                 usdtSwapRunner.startSale({
-                    source: 'strike',
+                    source,
                     prepared: quote.ready.prepared,
-                    // Strike says what it charged only once it has paid.
+                    // The account says what it charged only once it has paid, if at all.
                     feeSats: null,
                     request: { usdtAmount: quote.ready.prepared.settleAmount, destination: account.address },
                 });
@@ -313,7 +374,7 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
             >
                 <View style={styles.refundSection}>
                     <Text bold style={styles.rowLabel}>{t.refund_title}</Text>
-                    <Text style={styles.refundHint}>{t.strike_refund_hint}</Text>
+                    <Text style={styles.refundHint}>{text.refundHint}</Text>
                     <View style={refundValid ? styles.refundField : [styles.refundField, styles.refundFieldBad]}>
                         <TextInput
                             style={styles.refundInput}
@@ -355,11 +416,11 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
                 {ready && (
                     <View>
                         <Row label={t.you_send} value={`${formatSats(ready.prepared.depositSats)} sats`} emphasis />
-                        <Text style={styles.rowNote}>{t.from_strike}</Text>
+                        <Text style={styles.rowNote}>{text.from}</Text>
 
-                        <Row label={t.strike_fee_reserve} value={`${formatSats(ready.reserveSats)} sats`} />
-                        <Row label={t.strike_leaves_at_most} value={`${formatSats(ready.grossAtMostSats)} sats`} />
-                        <Text style={styles.rowNote}>{t.strike_fee_note}</Text>
+                        <Row label={text.feeReserve} value={`${formatSats(ready.reserveSats)} sats`} />
+                        <Row label={text.leavesAtMost} value={`${formatSats(ready.grossAtMostSats)} sats`} />
+                        <Text style={styles.rowNote}>{text.feeNote}</Text>
 
                         <Row
                             label={t.you_receive}
@@ -390,14 +451,14 @@ export default function StrikeSaleConfirm({ sendAmount, receiveAmount }: Props) 
                                     : fmt(t.holds_for, { seconds: secondsLeft })
                                 : t.expired}
                         </Text>
-                        <Text style={styles.rowNote}>{fmt(t.lightning_expiry_note, { wallet: t.wallet_strike })}</Text>
+                        <Text style={styles.rowNote}>{fmt(t.lightning_expiry_note, { wallet: text.wallet })}</Text>
                         <Text style={styles.rowNote}>{fmt(t.refund_quoted_with, { target: ready.refundTarget })}</Text>
                     </View>
                 )}
             </ScrollView>
 
             <View style={styles.footer}>
-                {ready && <Text style={styles.caution}>{fmt(t.caution, { wallet: t.wallet_strike })}</Text>}
+                {ready && <Text style={styles.caution}>{fmt(t.caution, { wallet: text.wallet })}</Text>}
                 {ready && targetChanged && (
                     <GradientButton
                         style={styles.button}

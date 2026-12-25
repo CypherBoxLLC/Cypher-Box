@@ -315,12 +315,14 @@ function following(record: UsdtSwapRecord, usdt: string, onchain: boolean): Usdt
 /** Whether the record sells bitcoin for USDT rather than depositing USDT. */
 export const isSaleRecord = (record: UsdtSwapRecord): boolean => !!record.sale;
 
-/** The wallet a sale pays from, as the screens name it: the Bark, Hot or Cold Vault, or a Strike account. */
+/** The wallet a sale pays from, as the screens name it: the Bark, Hot or Cold Vault, or a Strike or CoinOS account. */
 export function saleSourceName(source: BitcoinSaleSource | undefined): string {
     const t = loc.cypherbox.usdt_sale;
     switch (source) {
         case 'strike':
             return t.wallet_strike;
+        case 'coinos':
+            return t.wallet_coinos;
         case 'hot':
             return t.wallet_hot;
         case 'cold':

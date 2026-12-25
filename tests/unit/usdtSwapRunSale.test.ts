@@ -115,6 +115,7 @@ function scriptedDeps(over: Partial<UsdtSwapRunnerDeps> = {}): jest.Mocked<UsdtS
         settleTransfer: jest.fn(),
         payArkSale: jest.fn(),
         payStrikeSale: jest.fn(),
+        payCoinosSale: jest.fn(),
         readOrder: jest.fn(),
         now: jest.fn(() => (clock += 1000)),
         ...over,
@@ -330,6 +331,94 @@ describe('starting a sale from Strike', () => {
         await flush();
         expect(store.get()!.phase).toBe('not_sent');
         expect(store.get()!.sendError!.message).toMatch(/Strike account/);
+    });
+});
+
+describe('starting a sale from CoinOS', () => {
+    const coinosPrepared: PreparedBitcoinSale = {
+        ...prepared,
+        deposit: LIGHTNING_BTC_DEPOSIT,
+        depositAddress: 'lnbc200u1coinosinvoice',
+        order: { ...order, depositAsset: LIGHTNING_BTC_DEPOSIT, depositAddress: 'lnbc200u1coinosinvoice' },
+    };
+    const coinosStart = (over: Partial<UsdtSaleStart> = {}): UsdtSaleStart =>
+        startInput({ source: 'coinos', prepared: coinosPrepared, feeSats: null, ...over });
+
+    it('records a CoinOS sale over Lightning and pays it through the CoinOS rail, not Strike or the Ark send', async () => {
+        const store = memoryStore();
+        const follow = deferred<ChainSwapPollResult>();
+        const deps = scriptedDeps({
+            payCoinosSale: jest.fn().mockResolvedValue({ id: 'coinos-payment-1', feeSats: null }),
+            follow: jest.fn(() => follow.promise),
+        });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(coinosStart());
+        expect(store.get()!.sale).toEqual({
+            source: 'coinos',
+            rail: 'lightning',
+            depositSats: 20000,
+            amountBtc: '0.0002',
+            feeSats: null,
+            sendId: null,
+        });
+        await flush();
+        expect(deps.payCoinosSale).toHaveBeenCalledWith(coinosPrepared);
+        expect(deps.payStrikeSale).not.toHaveBeenCalled();
+        expect(deps.payArkSale).not.toHaveBeenCalled();
+        const record = store.get()!;
+        expect(record.phase).toBe('following');
+        expect(record.sale!.sendId).toBe('coinos-payment-1');
+        expect(record.order.depositTxId).toBe('coinos-payment-1');
+    });
+
+    it('shows a CoinOS refusal as not sent, with its message and its own code, and reopens the runner', async () => {
+        const store = memoryStore();
+        const deps = scriptedDeps({
+            payCoinosSale: jest.fn().mockRejectedValue(new Error('CoinOS could not find a Lightning route to this destination. Try again in a moment.')),
+        });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(coinosStart());
+        await flush();
+        const record = store.get()!;
+        expect(record.phase).toBe('not_sent');
+        expect(record.sendError).toEqual({
+            code: 'COINOS_SEND_FAILED',
+            message: 'CoinOS could not find a Lightning route to this destination. Try again in a moment.',
+            remedy: 'retry',
+        });
+        expect(runner.canStart()).toBe(true);
+    });
+
+    it('keeps a payment CoinOS took but could not confirm as unconfirmed, closed to new swaps', async () => {
+        const store = memoryStore();
+        const pending = Object.assign(new Error('Coinos did not confirm the payment in time.'), { name: 'PaymentPendingError' });
+        const deps = scriptedDeps({ payCoinosSale: jest.fn().mockRejectedValue(pending) });
+        const runner = createUsdtSwapRunner(store, deps);
+        runner.startSale(coinosStart());
+        await flush();
+        const record = store.get()!;
+        expect(record.phase).toBe('unconfirmed');
+        expect(record.sendError!.code).toBe('COINOS_SEND_UNKNOWN');
+        expect(record.sendError!.remedy).toBe('check_status');
+        expect(runner.canStart()).toBe(false);
+    });
+
+    it('names the CoinOS account, not the vault, when Flashnet saw nothing after a restart', async () => {
+        const store = memoryStore(
+            followingSale({
+                phase: 'sending',
+                sale: { source: 'coinos', rail: 'lightning', depositSats: 20000, amountBtc: '0.0002', feeSats: null, sendId: null },
+            }),
+        );
+        const deps = scriptedDeps({
+            readOrder: jest.fn().mockResolvedValue({ order, stall: 'none' }),
+            now: jest.fn(() => T0 + 120_000 + SALE_NOT_SEEN_GRACE_MS + 1),
+        });
+        createUsdtSwapRunner(store, deps).resume();
+        await flush();
+        expect(store.get()!.phase).toBe('not_sent');
+        expect(store.get()!.sendError!.message).toMatch(/CoinOS account/);
+        expect(store.get()!.sendError!.message).not.toMatch(/Strike|Bark/);
     });
 });
 
