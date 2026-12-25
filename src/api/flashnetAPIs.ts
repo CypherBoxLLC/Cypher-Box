@@ -39,6 +39,7 @@ import type {
 import {
     AmountOutOfRangeError,
     ChainSwapError,
+    InvalidAddressError,
     VenueConfigError,
     VenueUnavailableError,
 } from '../services/chainSwap/types';
@@ -435,6 +436,18 @@ export async function getFlashnetPair(
 /* Through the backend                                                 */
 /* ------------------------------------------------------------------ */
 
+/** The first field the backend's validator refused, when the body carries one. */
+function invalidField(details: unknown): { field: string; message: string } | null {
+    if (!Array.isArray(details)) return null;
+    for (const item of details) {
+        const d = item as { field?: unknown; message?: unknown } | null;
+        if (d && typeof d.field === 'string' && d.field) {
+            return { field: d.field, message: typeof d.message === 'string' && d.message ? d.message : 'is invalid' };
+        }
+    }
+    return null;
+}
+
 /**
  * Map a backend response that is not Flashnet's own answer.
  *
@@ -447,13 +460,27 @@ export function mapFlashnetBackendError(
     body: unknown,
     depositAmount?: string,
 ): ChainSwapErrorType {
-    const flat = body as { error?: unknown; code?: unknown } | null;
+    const flat = body as { error?: unknown; code?: unknown; details?: unknown } | null;
     if (!flat || typeof flat.error !== 'string') {
         return mapFlashnetError(httpStatus, body as FlashnetErrorBody | null, depositAmount);
     }
     const code = typeof flat.code === 'string' ? flat.code : '';
     if (code === 'FLASHNET_NOT_CONFIGURED' || code === 'CLIENT_IP_UNAVAILABLE') {
         return new VenueConfigError('flashnet', code);
+    }
+    // The backend's validator answers {error: 'Validation failed', details:
+    // [{field, message}]}. Found 2026-12-25: it capped the recipient at 200
+    // characters, under any bolt11, and the app said only "request failed
+    // (400)". The field is what tells the user, and support, where to look.
+    const invalid = invalidField(flat.details);
+    if (invalid) {
+        if (invalid.field === 'recipientAddress') {
+            return new InvalidAddressError('settle', 'Flashnet did not accept this destination. Check it, or use a different one.');
+        }
+        if (invalid.field === 'refundAddress') {
+            return new InvalidAddressError('refund', "Flashnet did not accept this wallet's Tron address for refunds. Try again later.");
+        }
+        return new ChainSwapError(`Swap request was rejected: ${invalid.field} ${invalid.message}`);
     }
     // The backend refuses a conversion too small to be worth its charges. It
     // knows the minimum; the terms we hold say what to show for it.

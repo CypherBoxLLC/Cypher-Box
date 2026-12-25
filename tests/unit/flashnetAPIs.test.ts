@@ -24,6 +24,7 @@ import {
 import {
     AmountOutOfRangeError,
     ChainSwapError,
+    InvalidAddressError,
     VenueConfigError,
     VenueUnavailableError,
     asset,
@@ -373,6 +374,34 @@ describe('requestFlashnetQuote', () => {
             refundAddress: 'T-placeholder-refund',
         }).catch((x: unknown) => x);
         expect(e).toBeInstanceOf(VenueConfigError);
+    });
+
+    it("names the field the backend's validator refused, and sends a bad recipient back to the destination", async () => {
+        // The backend's answer on 2026-12-25 to a bolt11 longer than its 200-character cap.
+        fetchMock.mockResolvedValue(
+            fail(400, { error: 'Validation failed', details: [{ field: 'recipientAddress', message: 'recipientAddress is invalid' }] }),
+        );
+        const bolt11 = `lnbc1${'q'.repeat(255)}`;
+        const settle = await requestFlashnetQuote(USDT_TRON, asset('btc', 'lightning'), '17.86', {
+            settleAddress: bolt11,
+            refundAddress: 'T-placeholder-refund',
+        }).catch((x: unknown) => x);
+        expect(settle).toBeInstanceOf(InvalidAddressError);
+        expect((settle as InvalidAddressError).field).toBe('settle');
+        expect((settle as Error).message).toBe('Flashnet did not accept this destination. Check it, or use a different one.');
+
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [{ field: 'refundAddress', message: 'refundAddress is invalid' }] }));
+        const refund = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'bad' }).catch((x: unknown) => x);
+        expect((refund as InvalidAddressError).field).toBe('refund');
+
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [{ field: 'amount', message: 'must be whole units' }] }));
+        const other = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'T-placeholder-refund' }).catch((x: unknown) => x);
+        expect((other as Error).message).toBe('Swap request was rejected: amount must be whole units');
+
+        // Details that name no field fall back to the status line.
+        fetchMock.mockResolvedValue(fail(400, { error: 'Validation failed', details: [] }));
+        const bare = await requestFlashnetQuote(USDT_TRON, BTC, '100', { settleAddress: 'bc1q-placeholder-settle', refundAddress: 'T-placeholder-refund' }).catch((x: unknown) => x);
+        expect((bare as Error).message).toBe('Swap request was rejected (400)');
     });
 
     it('reads a relayed Flashnet error as Flashnet meant it', async () => {
