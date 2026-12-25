@@ -11,6 +11,7 @@ import { BlueLoading, BlueText, BlueSpacing40 } from '../../BlueComponents';
 import alert from '../../components/Alert';
 import { openPrivacyDesktopSettings } from '../../class/camera';
 import { isCameraAuthorizationStatusGranted } from '../../helpers/scan-qr';
+import { bbqrToScannedText } from '../../src/helpers/bbqrHelper';
 import { useTheme } from '../../components/themes';
 import Button from '../../components/Button';
 
@@ -254,14 +255,7 @@ const ScanQRCode = () => {
 
         const result = joinQRs(parts);
         if (result && result.raw) {
-          let data;
-          if (result.fileType === 'P') {
-            // PSBT — convert raw bytes to base64
-            data = Buffer.from(result.raw).toString('base64');
-          } else {
-            // Text-based (xpub, JSON, etc.) — decode as UTF-8
-            data = Buffer.from(result.raw).toString('utf8');
-          }
+          const data = bbqrToScannedText(result.fileType, result.raw);
           console.log(`[BBQr] Joined ${result.fileType}, length: ${data.length}`);
           if (launchedBy) {
             navigation.navigate({ name: launchedBy, params: {}, merge: true });

@@ -35,6 +35,20 @@ export const parseBBQrHeader = (data: string): {
 };
 
 /**
+ * What a complete BBQr carries, as the text the screens that open the scanner work with: a PSBT (type P) in base64, a
+ * finished transaction (type T) in hex, and anything else (a key, JSON) as the text it is.
+ *
+ * P and T are raw bytes. COLDCARD Q answers with a T when the signed transaction is over 920 bytes, and reading one
+ * as text destroys it.
+ */
+export const bbqrToScannedText = (fileType: string, raw: Uint8Array): string => {
+    const bytes = Buffer.from(raw);
+    if (fileType === 'P') return bytes.toString('base64');
+    if (fileType === 'T') return bytes.toString('hex');
+    return bytes.toString('utf8');
+};
+
+/**
  * Check if data is a valid xpub (standard formats).
  */
 export const isValidXpub = (data: string): boolean => {
