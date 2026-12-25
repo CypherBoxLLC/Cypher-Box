@@ -111,6 +111,9 @@ type BackupDestination = "local" | "auto+manual" | "icloud" | "manual";
 
 const isIOS = Platform.OS === "ios";
 
+// What a word's cell shows until Reveal, as on the Hot Vault's seed backup.
+const WORD_PLACEHOLDER = "••••••";
+
 /**
  * ArkSeedPhraseScreen — shown after CreateArkScreen when the user opts to
  * generate a fresh Ark mnemonic (i.e. NOT reusing the hot vault seed).
@@ -152,8 +155,8 @@ export default function ArkSeedPhraseScreen() {
 
     const [revealed, setRevealed] = useState(false);
     const [revealing, setRevealing] = useState(false);
-    // The words are in the view tree from the start (under the blur until Reveal), so keep them out of the app
-    // switcher for as long as this screen is open. Screenshots stay allowed.
+    // The words are drawn once Reveal is tapped, so keep the screen out of the app switcher for as long as it is
+    // open. Screenshots stay allowed.
     useHideFromAppSwitcher();
     const [saveToKeychain, setSaveToKeychain] = useState(true);
     // Android-only: live tracking of Google Drive auth state. Probed on
@@ -923,9 +926,18 @@ export default function ArkSeedPhraseScreen() {
 
                         <View style={styles.gridWrap}>
                             <View style={styles.grid}>
+                                {/* Until Reveal each cell holds a placeholder of the same size, so the grid keeps its
+                                    layout under the cover, and a screen reader skips the cells: VoiceOver by
+                                    accessibilityElementsHidden, TalkBack by importantForAccessibility. After Reveal the
+                                    words are drawn and read out like any other text. */}
                                 {words.map((word, idx) => (
-                                    <View key={`${idx}-${word}`} style={styles.word}>
-                                        <Text style={[styles.wordText, rtl.ltrText]}>{`${idx + 1}. ${word}`}</Text>
+                                    <View
+                                        key={`${idx}-${word}`}
+                                        style={styles.word}
+                                        accessibilityElementsHidden={!revealed}
+                                        importantForAccessibility={revealed ? "auto" : "no-hide-descendants"}
+                                    >
+                                        <Text style={[styles.wordText, rtl.ltrText]}>{`${idx + 1}. ${revealed ? word : WORD_PLACEHOLDER}`}</Text>
                                     </View>
                                 ))}
 
