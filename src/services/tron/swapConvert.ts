@@ -117,6 +117,22 @@ export function convertAtRate(amount: string, rate: string | null, direction: Sw
 }
 
 /**
+ * The whole balance, for the card's Max button.
+ *
+ * Only when USDT is what is being spent: the balance is the wallet's USDT,
+ * and selling bitcoin spends another wallet, chosen later. Filled in as the
+ * chain reports it, up to USDT's six decimals, so nothing is left behind;
+ * the typed-amount rules keep it as it is (see sanitizeTypedAmount), and a
+ * trailing-zero balance reads as the plain figure. Null when there is no
+ * balance, or nothing to swap.
+ */
+export function maxSwapAmount(balance: string | null, direction: SwapDirection): string | null {
+    if (balance === null || !isBuyingBitcoin(direction)) return null;
+    const n = new BigNumber(balance);
+    return n.isFinite() && n.isGreaterThan(0) ? n.toFixed() : null;
+}
+
+/**
  * USDT for one whole bitcoin, for the card's price line.
  *
  * The rate points whichever way the card does, so selling reads it straight

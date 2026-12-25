@@ -47,9 +47,19 @@ const ProviderTile = ({ logo }: { logo: any }) => (
 
 interface Props {
     onPress(): void;
+    /**
+     * A fixed height for the card's slot. Alone on Home the card takes its
+     * share of the screen; inside the wallet carousel, where it is one slide
+     * among cards of fixed heights, the carousel needs it to be a fixed height
+     * too. Includes the 15pt the card keeps above itself.
+     */
+    height?: number;
 }
 
-export default function CreateLightningAccount({ onPress }: Props) {
+/** The card's height inside the wallet carousel: the Lightning cards' 128pt, plus the 15pt above the card. */
+export const CAROUSEL_SLOT_HEIGHT = 128 + 15;
+
+export default function CreateLightningAccount({ onPress, height }: Props) {
     // Re-render when the App Store storefront resolves after launch, so the
     // Strike/CoinOS provider tiles below are gated with the real value.
     useRegionGate();
@@ -62,7 +72,7 @@ export default function CreateLightningAccount({ onPress }: Props) {
     // GradientCardWithShadow's createView style so the card's vertical
     // position on Home stays put.
     return (
-        <View style={{ height: '42%' }}>
+        <View style={{ height: height ?? '42%' }}>
             <TouchableOpacity activeOpacity={0.85} onPress={onPress} style={{ flex: 1, marginTop: 15 }}>
                 {/* Pink gradient ring — thinner so the border reads as
                     a lighter accent rather than a heavy frame. */}

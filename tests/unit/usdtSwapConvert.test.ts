@@ -21,6 +21,7 @@ import {
     formatBitcoinAmount,
     formatRateLine,
     isBuyingBitcoin,
+    maxSwapAmount,
     normalizeTypedAmount,
     receiveAssetOf,
     sanitizeTypedAmount,
@@ -168,5 +169,28 @@ describe('display helpers', () => {
         expect(satsFromBitcoin('0.00224512')).toBe('224,512');
         expect(satsFromBitcoin('1')).toBe('100,000,000');
         expect(satsFromBitcoin('abc')).toBe('0');
+    });
+});
+
+describe('maxSwapAmount', () => {
+    it('fills in the whole balance when USDT is being spent, every decimal kept', () => {
+        expect(maxSwapAmount('9.734567', 'usdt_to_btc')).toBe('9.734567');
+        expect(maxSwapAmount('1000', 'usdt_to_btc')).toBe('1000');
+    });
+
+    it('reads a trailing-zero balance as the plain figure', () => {
+        expect(maxSwapAmount('100.000000', 'usdt_to_btc')).toBe('100');
+        expect(maxSwapAmount('7.100000', 'usdt_to_btc')).toBe('7.1');
+    });
+
+    it('offers nothing while the balance is unknown or empty', () => {
+        expect(maxSwapAmount(null, 'usdt_to_btc')).toBeNull();
+        expect(maxSwapAmount('0', 'usdt_to_btc')).toBeNull();
+        expect(maxSwapAmount('0.000000', 'usdt_to_btc')).toBeNull();
+        expect(maxSwapAmount('nope', 'usdt_to_btc')).toBeNull();
+    });
+
+    it('offers nothing when selling bitcoin, whose wallet is chosen later', () => {
+        expect(maxSwapAmount('9.734567', 'btc_to_usdt')).toBeNull();
     });
 });
