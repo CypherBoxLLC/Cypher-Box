@@ -3263,7 +3263,8 @@
         "strike_no_invoice": "Strike returned no invoice",
         "strike_pending_unconfirmed": "Strike accepted your payment (id {id}) but it's still settling on Lightning and the app can't confirm the result. Do NOT retry. Open the Strike app to check: it will either complete or refund automatically within a few hours.",
         "strike_pending_settling": "Strike payment {id} is still settling on Lightning. Do NOT retry. Open the Strike app to check. It will complete or refund automatically within a few hours.",
-        "ark_routing_fee": "Ark routing fee"
+        "ark_routing_fee": "Ark routing fee",
+        "invoice_amount_mismatch": "The invoice amount doesn't match the amount you entered, so nothing was sent. Try again."
       }
     },
     "components": {

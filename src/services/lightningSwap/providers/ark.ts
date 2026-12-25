@@ -113,16 +113,16 @@ const arkProvider: LightningSwapProvider = {
             );
         }
 
-        // Pay the invoice's ENCODED amount, not the originally-requested
-        // `amountSats`. The BOLT11 is the source of truth for what the
-        // recipient will accept: passing a sat count that differs from the
-        // encoded amount trips bark's `BarkError.InvalidInvoice: invalid user
-        // amount`. Strike invoices are now BTC-denominated so the encoded
-        // amount equals `amountSats`, but decoding keeps this robust against
-        // any destination whose invoice amount differs from what we asked
-        // (and we fall back to the requested amount if it's amountless).
-        const invoiceSats = decodeBolt11Sats(bolt11);
-        const sendSats = invoiceSats ?? amountSats;
+        // Send the amount the user entered, never a number read back out of
+        // the invoice. The engine has already checked that the invoice asks
+        // for exactly `amountSats`, so for a swap the two are the same number.
+        // Handing bark the entered amount keeps bark's own rule in force
+        // behind that check: the amount passed must be at least the invoice
+        // amount (and at most twice it) or the send is refused with
+        // `invalid user amount`, and what bark pays is the amount passed. So
+        // this rail cannot pay more than the user entered, whatever the
+        // invoice says.
+        const sendSats = amountSats;
 
         // ----- Preflight: balance + fee headroom ---------------------
         //
