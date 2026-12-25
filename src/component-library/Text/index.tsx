@@ -90,6 +90,15 @@ const withSmallUnits = (children: ReactNode, style: StyleProp<TextStyle>): React
     );
 };
 
+// The text a node shows, nested spans included, for the label and the test id. children.toString() wrote
+// "[object Object]" for a nested <Text> and put a comma between every two pieces.
+const plainText = (node: ReactNode): string => {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(plainText).join('');
+  if (React.isValidElement<{ children?: ReactNode }>(node)) return plainText(node.props.children);
+  return '';
+};
+
 export interface Props {
   testID?: string;
   children?: ReactNode;
@@ -179,11 +188,12 @@ function Text({
     style && style,
   ];
   const textStyle = [...composed, startAligned(composed), arabicFont(composed)];
+  const label = `text${plainText(children)}`;
   return (
     <RNText
       textBreakStrategy="simple"
-      testID={`text${children?.toString()}`}
-      accessibilityLabel={`text${children?.toString()}`}
+      testID={label}
+      accessibilityLabel={label}
       numberOfLines={numberOfLines}
       adjustsFontSizeToFit={adjustsFontSizeToFit}
       onPress={onPress}
