@@ -32,6 +32,7 @@ import type {
 } from '../types';
 import { PaymentPendingError } from '../types';
 import { register } from '../registry';
+import { StrikeReceiveError, describeStrikeReceiveRefusal } from './strikeReceive';
 import loc from '../../../../loc';
 
 /**
@@ -104,11 +105,13 @@ const strikeProvider: LightningSwapProvider = {
 
         const bolt11 = response?.bolt11?.invoice;
         if (!bolt11 || typeof bolt11 !== 'string') {
-            const msg =
-                response?.data?.message ??
-                response?.message ??
-                loc.cypherbox.services.lightning_swap.strike_no_invoice;
-            throw new Error(msg);
+            // Strike's message text is written for developers ("Recipient is
+            // currently unable to receive payments"), so the code is read
+            // and told in our words. The code itself goes to the event log,
+            // where support can find it.
+            const refusal = describeStrikeReceiveRefusal(response);
+            recordEvent({ kind: 'swap-refused', wallet: 'strike', code: refusal.code ?? undefined, text: refusal.message, sats: amountSats });
+            throw new StrikeReceiveError(refusal);
         }
         return bolt11;
     },

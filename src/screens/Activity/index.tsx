@@ -242,6 +242,12 @@ const describe = (ev: AppEvent): RowMeta => {
         }
         // A Home notice ignored with the × on its icon: its own message, in
         // its own colour, so a mis-tap can be read again here.
+        case "swap-refused":
+            return {
+                icon: "alert-circle-outline",
+                line1: ev.code ? `${ev.text} (${ev.code})` : ev.text,
+                walletLabel: getWalletLabel()[ev.wallet],
+            };
         case "notice-ignored":
             return {
                 icon: ev.icon,

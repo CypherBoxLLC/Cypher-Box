@@ -16,7 +16,9 @@
  * not take a dependency on the Lightning rails to send a stablecoin.
  */
 
+import { getStrikeProfile } from "@Cypher/api/strikeAPIs";
 import { getLightningSwapProvider } from "@Cypher/services/lightningSwap";
+import { strikeReceiveProblem } from "@Cypher/services/lightningSwap/providers/strikeReceive";
 
 import type { SwapWallet } from "./WalletPicker";
 
@@ -68,6 +70,14 @@ export async function invoiceForSwapPayout(wallet: LightningPayoutWallet, sats: 
     const provider = getLightningSwapProvider(wallet);
     if (!provider.isAvailable()) {
         throw new Error(`${provider.displayName} is not connected right now.`);
+    }
+    if (wallet === 'strike') {
+        // Strike can refuse to receive for an account (a 2026-12-25 phone run
+        // hit it), and its profile says so before any invoice is asked for.
+        // A profile that cannot be read is not held against the account:
+        // the receive request answers for itself.
+        const problem = strikeReceiveProblem(await getStrikeProfile().catch(() => null));
+        if (problem) throw new Error(problem);
     }
     const bolt11 = await provider.createInvoice(sats, 'Swap USDT to bitcoin');
     if (!bolt11 || typeof bolt11 !== 'string') {

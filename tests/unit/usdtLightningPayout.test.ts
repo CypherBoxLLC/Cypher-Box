@@ -8,6 +8,7 @@ import { invoiceForSwapPayout, isLightningPayoutWallet, payoutBoundProblem } fro
 import strikeProvider from '../../src/services/lightningSwap/providers/strike';
 
 const mockCreateInvoice = jest.fn();
+const mockGetStrikeProfile = jest.fn();
 const mockProviders: Record<string, any> = {};
 
 jest.mock('@Cypher/services/lightningSwap', () => ({
@@ -18,6 +19,7 @@ jest.mock('@Cypher/services/lightningSwap', () => ({
 jest.mock('@Cypher/services/lightningSwap/registry', () => ({ register: jest.fn() }));
 jest.mock('@Cypher/api/strikeAPIs', () => ({
     createInvoice: (...args: any[]) => mockCreateInvoice(...args),
+    getStrikeProfile: (...args: any[]) => mockGetStrikeProfile(...args),
     pollStrikePaymentUntilTerminal: jest.fn(),
     sendStrikeLightningPayment: jest.fn(),
 }));
@@ -31,6 +33,8 @@ jest.mock('@Cypher/assets/images', () => ({ StrikeFull: 1 }));
 
 beforeEach(() => {
     mockCreateInvoice.mockReset();
+    mockGetStrikeProfile.mockReset();
+    mockGetStrikeProfile.mockResolvedValue({ canReceive: true, currencies: [{ currency: 'BTC', isAvailable: true, isInvoiceable: true }] });
     for (const id of ['coinos', 'ark', 'strike']) {
         mockProviders[id] = {
             displayName: id === 'coinos' ? 'CoinOS' : id === 'ark' ? 'Bark Vault' : 'Strike',
@@ -70,6 +74,22 @@ describe('getting the payout invoice', () => {
         mockProviders.strike.isAvailable.mockReturnValue(false);
         await expect(invoiceForSwapPayout('strike', 1000)).rejects.toThrow('Strike is not connected right now.');
         expect(mockProviders.strike.createInvoice).not.toHaveBeenCalled();
+    });
+
+    it('asks the Strike account first, and refuses with our wording when it cannot receive', async () => {
+        mockGetStrikeProfile.mockResolvedValue({ canReceive: false, currencies: [{ currency: 'BTC', isInvoiceable: false }] });
+        await expect(invoiceForSwapPayout('strike', 1000)).rejects.toThrow(/cannot receive payments right now/);
+        expect(mockProviders.strike.createInvoice).not.toHaveBeenCalled();
+        // The other rails are not asked about Strike.
+        await expect(invoiceForSwapPayout('coinos', 1000)).resolves.toBe('lnbc1coinos');
+        expect(mockGetStrikeProfile).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not hold an unreadable profile against the account', async () => {
+        mockGetStrikeProfile.mockRejectedValue(new Error('offline'));
+        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toBe('lnbc1strike');
+        mockGetStrikeProfile.mockResolvedValue(undefined);
+        await expect(invoiceForSwapPayout('strike', 1000)).resolves.toBe('lnbc1strike');
     });
 
     it("passes on Strike's own refusal, and refuses an empty answer", async () => {
