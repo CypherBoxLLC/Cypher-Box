@@ -18,6 +18,8 @@ import { Animated, AppState, FlatList, I18nManager, Image, NativeScrollEvent, Na
 import { useFocusEffect } from "@react-navigation/native";
 import SimpleToast from "react-native-simple-toast";
 import loc from "../../../../loc";
+import CreateLightningAccount, { CAROUSEL_SLOT_HEIGHT } from "../CreateLightningAccount";
+import VaultReceiveSendRow from "../CreateLightningAccount/VaultReceiveSendRow";
 
 interface Props {
     balance: any;
@@ -38,6 +40,12 @@ interface Props {
     homeNotice?: HomeNotice | null;
     /** Fires when the active carousel page changes. Used by BalanceView to render the page indicator (dots colored per wallet kind). */
     onPageChange?: (index: number, total: number, kinds: Array<'fiat' | 'lightning' | 'ark' | 'usdt'>) => void;
+    /**
+     * Opens the Lightning provider picker. Pressed on the "Unlock Lightning
+     * Wallet" slide, which the carousel carries in place of a Lightning card
+     * when the user has none and the USDT card still needs a carousel.
+     */
+    onCreateLightning?: () => void;
 }
 
 // ark.second.tech server board minimum. Confirmed on-chain deposits below
@@ -84,6 +92,7 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
     currencyStrike = 'USD',
     homeNotice = null,
     onPageChange,
+    onCreateLightning,
 }, ref) {
     const {
         allBTCWallets,
@@ -555,6 +564,15 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
         // region read lands.
         const hasUsdt = isUsdtAvailable() && walletCanHoldUsdt(wallet);
 
+        // No Lightning wallet at all, but a USDT card to show. Home leaves
+        // the carousel out in that state and draws the "Unlock Lightning
+        // Wallet" card on its own, unless the Hot Vault can hold USDT: then
+        // the carousel is the only place the USDT card lives, so it opens
+        // on the Lightning card's stand-in, with the USDT card one swipe
+        // away. The vault's Receive/Send pair rides inside the slide, where
+        // Home drew it under the card, since no wallet card carries one.
+        const needsLightningCta = custodialLightning.length === 0 && !hasArk && hasUsdt;
+
         const tabs: any = [];
         // Default-landing slide. When Strike is connected its fiat balance
         // card sits at index 0, but the carousel should open on the actual
@@ -609,6 +627,21 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
                 tabs.push(strikeDollarTab);
             }
             tabs.push(walletTabsMap[w]);
+        } else if (needsLightningCta) {
+            // kindFromTab reads this as 'lightning' (its default), which is
+            // what lands the carousel on it and seats the USDT slide after it.
+            tabs.push({
+                key: 'create-lightning',
+                component: () => (
+                    <View>
+                        <CreateLightningAccount onPress={() => onCreateLightning?.()} height={CAROUSEL_SLOT_HEIGHT} />
+                        <VaultReceiveSendRow
+                            onReceive={() => { setReceiveType?.(true); refRBSheet?.current?.open(); }}
+                            onSend={() => { refSendRBSheet?.current?.open(); }}
+                        />
+                    </View>
+                ),
+            });
         }
 
         // USDT sits directly right of the Lightning slide, so one swipe left
@@ -698,7 +731,8 @@ const WalletsView = forwardRef<WalletsViewHandle, Props>(function WalletsView({
             // could become the carousel's default landing page.
             case 'usdt': return 'usdt';
             // 'strike', 'coinos', 'lightning-circular' all read as a single
-            // Lightning Account from the user's POV (custodial L2).
+            // Lightning Account from the user's POV (custodial L2), and so
+            // does 'create-lightning', the card's stand-in when there is none.
             default: return 'lightning';
         }
     };

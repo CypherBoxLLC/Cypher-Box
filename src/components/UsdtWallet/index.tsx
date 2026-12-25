@@ -19,6 +19,7 @@ import {
     formatBitcoinAmount,
     formatRateLine,
     isBuyingBitcoin,
+    maxSwapAmount,
     normalizeTypedAmount,
     receiveAssetOf,
     sanitizeTypedAmount,
@@ -289,6 +290,12 @@ export default function UsdtWallet({ preview = false }: Props) {
 
     const canSwap = !preview && hasAmount && converted !== null && !belowMinimum && !overBalance;
 
+    // The whole balance in one tap, when USDT is the side being spent. Absent
+    // in the preview, which shows no real balance, and while the balance is
+    // unknown or zero.
+    const maxAmount = preview ? null : maxSwapAmount(balance, direction);
+    const onMax = maxAmount === null ? undefined : () => setTyped(maxAmount);
+
     // Undefined in preview: the buttons render as shapes that do nothing.
     const onGuide = preview ? undefined : () => dispatchNavigate('UsdtSwapsGuide');
     const onReceive = preview ? undefined : () => dispatchNavigate('UsdtReceive');
@@ -424,6 +431,17 @@ export default function UsdtWallet({ preview = false }: Props) {
                                     placeholderTextColor="#666"
                                     accessibilityLabel={`Amount to swap, in ${sendAsset}`}
                                 />
+                                {onMax ? (
+                                    <TouchableOpacity
+                                        style={styles.maxButton}
+                                        onPress={onMax}
+                                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                                        accessibilityRole="button"
+                                        accessibilityLabel="Swap your whole USDT balance"
+                                    >
+                                        <Text bold style={styles.maxButtonText}>Max</Text>
+                                    </TouchableOpacity>
+                                ) : null}
                                 <Text bold style={[styles.fieldUnit, { color: sendColor }]}>{sendAsset}</Text>
                             </View>
 

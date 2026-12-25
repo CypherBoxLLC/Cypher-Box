@@ -210,6 +210,21 @@ const styles = StyleSheet.create({
         lineHeight: 20,
         marginLeft: 8,
     },
+    // Fills in the whole balance. Sits between the amount and its unit, the
+    // same outline as the swap screen's "Swap all", sized for the 44pt field.
+    maxButton: {
+        marginLeft: 8,
+        paddingHorizontal: 9,
+        paddingVertical: 2,
+        borderRadius: 11,
+        borderWidth: 1,
+        borderColor: colors.usdt.light,
+    },
+    maxButtonText: {
+        fontSize: 12,
+        lineHeight: 16,
+        color: colors.usdt.light,
+    },
     flipButton: {
         position: 'absolute',
         alignSelf: 'center',
