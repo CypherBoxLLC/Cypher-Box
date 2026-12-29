@@ -16,11 +16,11 @@ import LinearGradient from "react-native-linear-gradient";
 import TextView from "./TextView";
 import TextViewV2 from "../Invoice/TextView"
 import useAuthStore from "@Cypher/stores/authStore";
-import { FALLBACK_FEE_TIERS, bitcoinRecommendedFee, bitcoinSendFee, getCurrencyRates, getMe, sendBitcoinPayment, sendCoinsViaUsername, sendLightningPayment } from "@Cypher/api/coinOSApis";
+import { FALLBACK_FEE_TIERS, bitcoinRecommendedFee, bitcoinSendFee, getCurrencyRates, getInvoiceByLightening, getMe, sendBitcoinPayment, sendCoinsViaUsername, sendLightningPayment } from "@Cypher/api/coinOSApis";
 import { btc, formatNumber, getStrikeCurrency, matchKeyAndValue, SATS } from "@Cypher/helpers/coinosHelper";
 import { isBitcoinOnchainAddress } from "@Cypher/helpers/bitcoinAddress";
+import { payerReadsSameAmount, readInvoiceAmount, refusalForInvoice, type InvoiceAmount, type InvoiceRefusal } from "@Cypher/helpers/lightningInvoiceAmount";
 import { FeeSelection } from "./FeeSelection/FeeSelection";
-import bolt11 from "bolt11";
 import { startsWithLn } from "../Send";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
@@ -35,22 +35,25 @@ import {
     PaymentFailedError,
 } from "@Cypher/services/lightningSwap";
 
+/** How long CoinOS gets to say how it reads an invoice before the payment is called off. */
+const COINOS_INVOICE_CHECK_TIMEOUT_MS = 15_000;
+
 /**
- * Whether a BOLT11 invoice carries a non-zero amount of its own.
- * When true, Strike's payment-quote API rejects an explicit `amount.amount`
- * in the payload ("cannot specify the amount for the non-zero amount
- * invoice"), so we have to omit that field. Amount-less invoices still
- * require the explicit amount.
+ * Says why a Lightning invoice is not being paid. An alert, not a toast: the user has to do
+ * something about it (get another invoice, or paste this one again), and the text says what.
  */
-function invoiceHasAmount(invoice: string): boolean {
-    try {
-        const decoded = bolt11.decode(invoice);
-        if (decoded?.satoshis && decoded.satoshis > 0) return true;
-        if (decoded?.millisatoshis && Number(decoded.millisatoshis) > 0) return true;
-        return false;
-    } catch (_) {
-        return false;
+function showInvoiceRefusal(refusal: Exclude<InvoiceRefusal, null>, invoice: InvoiceAmount, onDismiss?: () => void) {
+    const common = loc.cypherbox.payments.common;
+    const buttons = [{ text: loc._.ok, onPress: onDismiss }];
+    if (refusal === 'amount_differs' && invoice.kind === 'amount') {
+        Alert.alert(
+            common.invoice_amount_differs_title,
+            String(loc.formatString(common.invoice_amount_differs, { sats: invoice.sats.toLocaleString() })),
+            buttons,
+        );
+        return;
     }
+    Alert.alert(common.invoice_unreadable_title, common.invoice_unreadable, buttons);
 }
 import { calculateBalancePercentage, calculatePercentage } from "../HomeScreen";
 import { createFiatExchangeQuote, executeFiatExchangeQuote, getOnChainTiers, getPaymentQoute, getPaymentQouteByLightening, getPaymentQouteByLighteningURL, getPaymentQouteByOnChain } from "@Cypher/api/strikeAPIs";
@@ -551,12 +554,22 @@ export default function ReviewPayment({ navigation, route }: Props) {
             let payload = {}, url = '';
             const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
             if (startsWithLn(to)) {
+                // No quote for an invoice that will not be paid: one this app
+                // cannot read, or one that asks for another amount than this
+                // screen shows. Send checks the same thing; this covers the
+                // other ways onto this screen.
+                const invoice = readInvoiceAmount(to);
+                const refusal = refusalForInvoice(invoice, Number(isSats ? value : converted));
+                if (refusal) {
+                    showInvoiceRefusal(refusal, invoice, () => navigation.goBack());
+                    return;
+                }
                 // Strike rejects payloads that include `amount` for an
                 // invoice that already has a non-zero amount baked in
                 // ("cannot specify the amount for the non-zero amount
                 // invoice"). Omit `amount` in that case; only send it
                 // for amount-less invoices where Strike requires it.
-                const hasOwnAmount = invoiceHasAmount(to);
+                const hasOwnAmount = invoice.kind === 'amount';
                 payload = hasOwnAmount
                     ? {
                           lnInvoice: to,
@@ -1212,9 +1225,45 @@ export default function ReviewPayment({ navigation, route }: Props) {
             setIsSendLoading(false);
             return;
         } else if (startsWithLn(to)) { //lightening invoice
+            // The last check before the payment, for both accounts. An invoice
+            // that names its own amount is paid at that amount, so this screen
+            // has to be showing it. An invoice this app cannot read is not paid.
+            const invoice = readInvoiceAmount(to);
+            const refusal = refusalForInvoice(invoice, Number(isSats ? value : converted));
+            if (refusal) {
+                showInvoiceRefusal(refusal, invoice);
+                setIsSendLoading(false);
+                return;
+            }
             if(receiveType){
                 try {
-                    const response = await sendLightningPayment(to, note, amount);
+                    // CoinOS reads the invoice itself and pays what it reads there. Ask it
+                    // first, and pay only when it reads the amount this screen shows. No
+                    // answer, or one this app does not understand, also means no payment.
+                    const invoiceText = to.trim();
+                    let coinosReading: unknown;
+                    try {
+                        coinosReading = await Promise.race([
+                            getInvoiceByLightening(invoiceText),
+                            new Promise((_resolve, reject) => setTimeout(() => reject(new Error('timeout')), COINOS_INVOICE_CHECK_TIMEOUT_MS)),
+                        ]);
+                    } catch (_) {
+                        Alert.alert(
+                            loc.cypherbox.payments.common.invoice_check_failed_title,
+                            loc.cypherbox.payments.common.invoice_check_failed,
+                            [{ text: loc._.ok }],
+                        );
+                        return;
+                    }
+                    if (!payerReadsSameAmount(invoice, coinosReading)) {
+                        Alert.alert(
+                            loc.cypherbox.payments.common.invoice_check_failed_title,
+                            loc.cypherbox.payments.common.invoice_amount_unconfirmed,
+                            [{ text: loc._.ok }],
+                        );
+                        return;
+                    }
+                    const response = await sendLightningPayment(invoiceText, note, amount);
                     console.log('response sendLightningPayment: ', response)
                     if (response?.startsWith('{')) {
                         const jsonLNResponse = JSON.parse(response);
@@ -1235,7 +1284,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
                     // from handlePaymentQuote — Strike returns the same
                     // "cannot specify the amount for the non-zero amount
                     // invoice" error if we double-specify here too.
-                    const hasOwnAmount = invoiceHasAmount(to);
+                    const hasOwnAmount = invoice.kind === 'amount';
                     const payload = hasOwnAmount
                         ? {
                               lnInvoice: to,

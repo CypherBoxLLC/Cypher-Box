@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import bolt11 from 'bolt11';
 import {
     Clipboard,
     Keyboard,
@@ -15,6 +14,7 @@ import { useNavigation } from '@react-navigation/native';
 import { ScreenLayout, Text } from '@Cypher/component-library';
 import { GradientInput, CustomKeyboard } from '@Cypher/components';
 import { dispatchNavigate } from '@Cypher/helpers';
+import { readInvoiceAmount } from '@Cypher/helpers/lightningInvoiceAmount';
 import {
     classifyArkDestination,
     estimateArkSendFee,
@@ -26,24 +26,6 @@ import useAuthStore from '@Cypher/stores/authStore';
 import LockedInRefreshNotice from '@Cypher/components/LockedInRefreshNotice';
 import loc from '../../../../loc';
 
-/**
- * Decode the sat amount encoded in an amount-bearing BOLT11, or null if the
- * invoice is amount-less / unparseable. Used to auto-fill the send amount so
- * the user doesn't retype what the invoice already specifies.
- */
-function decodeInvoiceSats(invoice: string): number | null {
-    try {
-        const decoded = bolt11.decode(invoice);
-        if (decoded?.satoshis && decoded.satoshis > 0) return decoded.satoshis;
-        if (decoded?.millisatoshis) {
-            const msat = Number(decoded.millisatoshis);
-            if (Number.isFinite(msat) && msat > 0) return Math.floor(msat / 1000);
-        }
-        return null;
-    } catch {
-        return null;
-    }
-}
 // Repo-level helper (not under src/) — owns the iOS camera permission
 // dance + the navigate-to-ScanQRCode callback contract used by every
 // scan flow in the app (HotVault, ConnectColdStorage, …).
@@ -121,22 +103,29 @@ export default function ArkSendScreen({ route }: Props) {
         [destinationRaw],
     );
 
+    // What a Lightning invoice says about its own amount; null for every other
+    // kind of destination. An invoice that cannot be read here is not sent: the
+    // screen could not say what it asks for, so the button stays off and the
+    // reason is shown under the destination.
+    const invoiceAmount = useMemo(
+        () => (destination.kind === 'ln-invoice' ? readInvoiceAmount(destination.value) : null),
+        [destination],
+    );
+    const invoiceUnreadable = invoiceAmount?.kind === 'unreadable';
+
     // Auto-fill the amount for an amount-encoded Lightning invoice. The sats
     // are baked into the BOLT11, so the user shouldn't have to type them.
     // Amount-less invoices/offers leave the field to the user. Only overwrite
     // when the decoded value differs so we don't clobber the field on
     // unrelated re-renders.
     useEffect(() => {
-        if (destination.kind !== 'ln-invoice') return;
-        const decoded = decodeInvoiceSats(destination.value);
-        if (decoded && decoded > 0) {
-            const s = String(decoded);
+        if (invoiceAmount?.kind === 'amount') {
+            const s = String(invoiceAmount.sats);
             setSats((prev) => (prev === s ? prev : s));
             setIsSats(true);
         }
-        // destination.value is stable per destinationRaw (memoized above).
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [destination]);
+        // invoiceAmount is stable per destinationRaw (memoized above).
+    }, [invoiceAmount]);
 
     const onChangeDestination = useCallback((text: string) => {
         setDestinationRaw(text);
@@ -210,7 +199,7 @@ export default function ArkSendScreen({ route }: Props) {
     // no structured way to surface "0 sats available" to the user. The
     // review screen re-checks gross (amount + fee) once the fee is known.
     const amountWithinBalance = satsNumber <= spendableSats;
-    const canProceed = destinationValid && amountValid && amountWithinBalance;
+    const canProceed = destinationValid && !invoiceUnreadable && amountValid && amountWithinBalance;
 
     // --- MAX reserve ----------------------------------------------------
     //
@@ -370,6 +359,10 @@ export default function ArkSendScreen({ route }: Props) {
                 </View>
 
                 {errorMsg && <Text style={styles.error}>{errorMsg}</Text>}
+
+                {invoiceUnreadable && (
+                    <Text style={styles.error}>{loc.cypherbox.payments.common.invoice_unreadable}</Text>
+                )}
 
                 {/* Proactive warning when the user enters an amount they
                     can't cover. The SDK returns an opaque BarkError.Internal
