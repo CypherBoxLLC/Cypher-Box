@@ -7,6 +7,12 @@ import useAuthStore from '@Cypher/stores/authStore';
 import { expireCoinosSession } from '../services/sessionExpiry';
 import { CoinosRequestError } from '@Cypher/services/coinos/apiResponse';
 import { readCoinosJsonText, refusalLeavesOutcomeUnknown } from '@Cypher/services/coinos/withdrawRefusal';
+import {
+  isGatewayStatus,
+  lightningSendAnswerLeavesOutcomeUnknown,
+  lightningSendErrorLeavesOutcomeUnknown,
+  markLightningSendNotConfirmed,
+} from '@Cypher/services/coinos/lightningSendGuard';
 import SimpleToast from "react-native-simple-toast";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -353,24 +359,45 @@ if (__DEV__) console.log('sendCoinsViaLNURL paymentResult: ', paymentResult)
         verifyLnurlPayInvoice(paymentResult.pr, amount, lnurlPayData.metadata);
 if (__DEV__) console.log('domain: ', domain)
         if(domain == 'coinos.io'){
-          const response = await fetch(`${BASE_URL}/payments`, await withAuthToken({
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ amount: amount, hash: paymentResult.pr }),
-          }));
-      
+          // From here on the payment request is out, or on its way out. A lost
+          // connection, or an answer from a gateway in front of CoinOS, leaves
+          // the payment's fate unknown. It is flagged for the screen instead of
+          // being reported as a failure (services/coinos/lightningSendGuard).
+          let response;
+          try {
+            response = await fetch(`${BASE_URL}/payments`, await withAuthToken({
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ amount: amount, hash: paymentResult.pr }),
+            }));
+          } catch (error) {
+            if (lightningSendErrorLeavesOutcomeUnknown(error)) throw markLightningSendNotConfirmed();
+            throw error;
+          }
+          if (isGatewayStatus(response.status)) throw markLightningSendNotConfirmed();
+
 if (__DEV__) console.log('response: ', response)
           const responseJSON = await response.json();
 if (__DEV__) console.log('responseJSON: ', responseJSON)
           return responseJSON;
         } else {
-          const sendToUser = await sendLightningPayment(paymentResult.pr, memo, amount)
+          let sendToUser;
+          try {
+            sendToUser = await sendLightningPayment(paymentResult.pr, memo, amount)
+          } catch (error) {
+            // The 45 second limit, or the connection failed at the payment step.
+            // CoinOS may still complete the payment, and the next try would ask
+            // the recipient for a new invoice.
+            if (lightningSendErrorLeavesOutcomeUnknown(error)) throw markLightningSendNotConfirmed();
+            throw error;
+          }
+          if (lightningSendAnswerLeavesOutcomeUnknown(sendToUser)) throw markLightningSendNotConfirmed();
 
 if (__DEV__) console.log('sendToUser: ' ,sendToUser)
-          return sendToUser;  
-  
+          return sendToUser;
+
         }
       } else {
         SimpleToast.show(paymentResult.reason, SimpleToast.SHORT);

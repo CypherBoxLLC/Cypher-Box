@@ -27,6 +27,7 @@ import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
 import { isCoinosAllowed } from "@Cypher/services/featureFlags";
 import { CoinosRequestError, describeCoinosFailure } from "@Cypher/services/coinos/apiResponse";
 import { isCoinosWithdrawIndeterminate } from "@Cypher/services/coinos/withdrawGuard";
+import { isCoinosLightningSendNotConfirmed, lightningSendAnswerLeavesOutcomeUnknown, lightningSendErrorLeavesOutcomeUnknown } from "@Cypher/services/coinos/lightningSendGuard";
 import { describeWithdrawRefusal } from "@Cypher/services/coinos/withdrawRefusal";
 import {
     swap as runLightningSwap,
@@ -54,6 +55,20 @@ function showInvoiceRefusal(refusal: Exclude<InvoiceRefusal, null>, invoice: Inv
         return;
     }
     Alert.alert(common.invoice_unreadable_title, common.invoice_unreadable, buttons);
+}
+
+/**
+ * A CoinOS Lightning payment that got no answer may still complete. Say so in
+ * an alert the user has to read, then leave for Home: staying here with the
+ * swipe ready invites a second payment. The same alert the swap screen shows.
+ */
+function showCoinosSendNotConfirmed() {
+    Alert.alert(
+        loc.cypherbox.payments.swap_amount.pending_title,
+        loc.cypherbox.services.lightning_swap.coinos_pending,
+        [{ text: loc.cypherbox.payments.swap_amount.pending_ack, onPress: () => dispatchReset('HomeScreen') }],
+        { cancelable: false },
+    );
 }
 import { calculateBalancePercentage, calculatePercentage } from "../HomeScreen";
 import { createFiatExchangeQuote, executeFiatExchangeQuote, getOnChainTiers, getPaymentQoute, getPaymentQouteByLightening, getPaymentQouteByLighteningURL, getPaymentQouteByOnChain } from "@Cypher/api/strikeAPIs";
@@ -1277,9 +1292,22 @@ export default function ReviewPayment({ navigation, route }: Props) {
                         );
                         return;
                     }
-                    const response = await sendLightningPayment(invoiceText, note, amount);
+                    let response: string;
+                    try {
+                        response = await sendLightningPayment(invoiceText, note, amount);
+                    } catch (error) {
+                        // The 45 second limit, or the connection failed at the payment
+                        // step: CoinOS may still complete the payment.
+                        if (lightningSendErrorLeavesOutcomeUnknown(error)) {
+                            showCoinosSendNotConfirmed();
+                            return;
+                        }
+                        throw error;
+                    }
                     console.log('response sendLightningPayment: ', response)
-                    if (response?.startsWith('{')) {
+                    if (lightningSendAnswerLeavesOutcomeUnknown(response)) {
+                        showCoinosSendNotConfirmed();
+                    } else if (response?.startsWith('{')) {
                         const jsonLNResponse = JSON.parse(response);
                         dispatchNavigate('Transaction', { matchedRate, currency, type, value, converted, isSats, to, item: jsonLNResponse });
                     } else {
@@ -1466,7 +1494,13 @@ export default function ReviewPayment({ navigation, route }: Props) {
                 }
             } catch (error) {
                 console.error('Error handleSendSats:', error);
-                SimpleToast.show(loc.cypherbox.payments.review_payment.send_user_failed, SimpleToast.SHORT);
+                if (isCoinosLightningSendNotConfirmed(error)) {
+                    // Not a failure: the payment may still complete, and another try
+                    // would ask the recipient for a new invoice.
+                    showCoinosSendNotConfirmed();
+                } else {
+                    SimpleToast.show(loc.cypherbox.payments.review_payment.send_user_failed, SimpleToast.SHORT);
+                }
             } finally {
                 setIsSendLoading(false);
             }
