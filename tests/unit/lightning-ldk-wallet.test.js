@@ -3,7 +3,9 @@ const assert = require('assert');
 
 describe('', () => {
   function isHex(h) {
-    const re = /[0-9A-Fa-f]{6}/g;
+    // The whole string, not any six letters in a row: the seed word "decade" is six hex letters,
+    // so a freshly generated seed that contains it used to read as hex.
+    const re = /^[0-9A-Fa-f]+$/;
     return re.test(h);
   }
 
