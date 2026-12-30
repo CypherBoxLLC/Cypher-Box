@@ -57,7 +57,8 @@ function showInvoiceRefusal(refusal: Exclude<InvoiceRefusal, null>, invoice: Inv
 }
 import { calculateBalancePercentage, calculatePercentage } from "../HomeScreen";
 import { createFiatExchangeQuote, executeFiatExchangeQuote, getOnChainTiers, getPaymentQoute, getPaymentQouteByLightening, getPaymentQouteByLighteningURL, getPaymentQouteByOnChain } from "@Cypher/api/strikeAPIs";
-import { mostRecentFetchedRate, fetchedRate } from "../../../blue_modules/currency";
+import { getFiatRate } from "../../../models/fiatUnit";
+import { checkStrikeOnchainQuote, satsToBtc, strikeOnchainRequestSats, strikeSendSats } from "@Cypher/helpers/strikeOnchainAmount";
 
 interface Props {
     navigation: any;
@@ -410,6 +411,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
     const [strikeFees, setStrikeFees] = useState<any[]>([]);
     const [selectedStrikeFee, setSelectedStrikeFee] = useState<any>(null);
     const [paymentQuoteData, setPaymentQuoteData] = useState<any>(null);
+    // The Strike on-chain quote now held, and the tier fee it was asked with.
+    const strikeOnchainQuoteAsk = useRef<{ paymentQuoteId?: string; tierFeeBtc?: unknown } | null>(null);
 
     const swipeButtonRef = useRef(null);
     const feeNames: Record<Fee, string> = {
@@ -452,34 +455,37 @@ export default function ReviewPayment({ navigation, route }: Props) {
         }
     }, [type])
 
-    const exchangeRate = async () => {
-        const rates = await mostRecentFetchedRate();
-        return rates
-    }
-
     const handleStrikeUser = () => {
         setBalance(Math.round(Number(strikeUser?.[0]?.available || 0) * SATS))
     }
 
     const handleRates = async () => {
-        // Use Strike account currency if available, otherwise default rate
-        if (currency && currency !== 'USD') {
-            const untypedFiatUnit = require('../../../models/fiatUnits.json');
-            const fiatUnit = untypedFiatUnit?.[currency];
-            if (fiatUnit) {
-                const rates = await fetchedRate(fiatUnit);
-                if (rates && rates?.Rate) {
-                    const numericAmount = Number(rates.Rate.replace(/[^0-9\.]/g, ''));
-                    console.log('Strike rate for', currency, ':', numericAmount);
-                    setMatchedRate(numericAmount);
-                }
-                return;
+        // matchedRate is fiat per BTC in the Strike account's currency, and it is a number from
+        // the start. The currency module's fetchedRate() and mostRecentFetchedRate() return text
+        // written for a locale (the second one in the phone's currency, not the account's), and
+        // text written for a locale is for showing, not for turning back into a number.
+        const keepIfUsable = (rate: unknown) => {
+            const numeric = Number(rate);
+            if (Number.isFinite(numeric) && numeric > 0) {
+                setMatchedRate(numeric);
+                return true;
             }
-        }
-        const rates = await exchangeRate();
-        if (rates && rates?.Rate) {
-          const numericAmount = Number(rates.Rate.replace(/[^0-9\.]/g, ''));
-          setMatchedRate(numericAmount);
+            return false;
+        };
+        try {
+            // Use Strike account currency if available, otherwise the rate this amount was made with
+            if (currency && currency !== 'USD') {
+                const untypedFiatUnit = require('../../../models/fiatUnits.json');
+                const fiatUnit = untypedFiatUnit?.[currency];
+                if (fiatUnit) {
+                    keepIfUsable(await getFiatRate(fiatUnit.endPointKey));
+                    return;
+                }
+            }
+            if (keepIfUsable(route?.params?.matchedRate)) return;
+            keepIfUsable(await getFiatRate('USD'));
+        } catch (error) {
+            console.log('error: ', error)
         }
     }
 
@@ -516,16 +522,21 @@ export default function ReviewPayment({ navigation, route }: Props) {
     }
 
     const handleStrikeBTCFee = async (onChainTierId: string) => {
-        const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
-        console.log('amount: ', amount, currency, strikeFees)
-        const BTCAmount = Number(amount) / Number(matchedRate || 1)
         const currentOnChainTier = strikeFees.find((item: any) => item.id === onChainTierId)
+        // The amount asked of Strike is the sats this screen shows, as BTC. No exchange rate
+        // takes part, so the amount asked for is the amount on the screen in every currency.
+        const requestSats = strikeOnchainRequestSats(
+            strikeSendSats(isSats, value, converted),
+            currentOnChainTier?.estimatedFee?.amount,
+            !(isEditAmount && !isMaxUSDSelected),
+        );
+        if (requestSats === null) return;
         try {
             let payload = {
                 btcAddress: to,
                 sourceCurrency: 'BTC',
                 amount: {
-                    amount: isEditAmount && !isMaxUSDSelected ? BTCAmount : BTCAmount - Number(currentOnChainTier?.estimatedFee?.amount),
+                    amount: satsToBtc(requestSats),
                     currency: 'BTC',
                     feePolicy: "INCLUSIVE"
                 },
@@ -537,6 +548,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
             const response = await getPaymentQoute(url, payload);
             console.log('response handleStrikeBTCFee: ', response, response?.data?.validationErrors)
             if(response?.amount){
+                // Remembered for the check at the swipe: the fee this quote was asked with.
+                strikeOnchainQuoteAsk.current = { paymentQuoteId: response?.paymentQuoteId, tierFeeBtc: currentOnChainTier?.estimatedFee?.amount };
                 setPaymentQuoteData(response)
             } else if (response?.data?.message){
                 SimpleToast.show(response?.data?.message, SimpleToast.SHORT)
@@ -625,7 +638,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
 
     const handleStrikeOnChainFee = async () => {
         const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
-        const btcAmount = isSats ? Number(value) / SATS : Number(value);
+        // The sats on this screen, as BTC, whichever unit was typed.
+        const btcAmount = satsToBtc(strikeSendSats(isSats, value, converted) ?? 0);
         try {
             const payload = {
                 btcAddress: to,
@@ -1347,6 +1361,31 @@ export default function ReviewPayment({ navigation, route }: Props) {
             } else {
                 if (selectedStrikeFee == null) {
                     SimpleToast.show(loc.cypherbox.payments.common.select_fee_rate, SimpleToast.SHORT);
+                    setIsSendLoading(false);
+                    return;
+                }
+                // The last check before the payment. The swipe executes the quote Strike gave
+                // earlier, so it has to be the on-chain quote this screen asked for, and it has
+                // to spend the sats this screen shows: no more, and no less than those sats
+                // minus the fee. A quote that cannot be read is not paid.
+                const shownSats = strikeSendSats(isSats, value, converted);
+                const quoteAsk = strikeOnchainQuoteAsk.current;
+                const isQuoteAskedHere = !!quoteAsk?.paymentQuoteId && quoteAsk.paymentQuoteId === paymentQuoteData?.paymentQuoteId;
+                const quoteCheck = checkStrikeOnchainQuote(isQuoteAskedHere ? paymentQuoteData : null, shownSats, quoteAsk?.tierFeeBtc);
+                if (quoteCheck.verdict !== 'ok') {
+                    const review = loc.cypherbox.payments.review_payment;
+                    if (quoteCheck.verdict === 'differs') {
+                        Alert.alert(
+                            review.strike_amount_differs_title,
+                            String(loc.formatString(review.strike_amount_differs, {
+                                quoted: quoteCheck.quotedSats.toLocaleString(),
+                                shown: (shownSats ?? 0).toLocaleString(),
+                            })),
+                            [{ text: loc._.ok }],
+                        );
+                    } else {
+                        Alert.alert(review.strike_amount_unconfirmed_title, review.strike_amount_unconfirmed, [{ text: loc._.ok }]);
+                    }
                     setIsSendLoading(false);
                     return;
                 }
