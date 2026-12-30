@@ -114,7 +114,8 @@ export default function BuyBitcoin({ navigation, route }: any) {
                     ...info,
                     value: response.amount_msat / 1000,
                     converted: dollarAmount,
-                    isSats: isSats,
+                    // `value` is in sats here whichever unit the amount field is set to.
+                    isSats: true,
                     to: info?.isWithdrawal ? info?.to : sender,
                     fees: 0,
                     type: 'lightening',

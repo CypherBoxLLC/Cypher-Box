@@ -1,12 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { TouchableOpacity, TextInput, View, Platform, PermissionsAndroid } from "react-native";
+import { Alert, TouchableOpacity, TextInput, View, Platform, PermissionsAndroid } from "react-native";
 import Clipboard from "@react-native-clipboard/clipboard";
 import SimpleToast from "react-native-simple-toast";
 import { PERMISSIONS, request } from "react-native-permissions";
 import QRCodeScanner from 'react-native-qrcode-scanner';
 import { RNCamera } from 'react-native-camera';
-
-import bolt11 from "bolt11";
 
 import styles from "./styles";
 import loc from "../../../loc";
@@ -20,41 +18,7 @@ import { isLightningRequest } from "@Cypher/helpers/addressDisplay";
 import { emailRegex } from "@Cypher/helpers/regex";
 import { btc, SATS } from "@Cypher/helpers/coinosHelper";
 import { isBitcoinOnchainAddress, normalizeSendDestination } from "@Cypher/helpers/bitcoinAddress";
-
-/**
- * Local BOLT11 decode — extracts the satoshi amount from a pasted
- * Lightning invoice without hitting CoinOS's `/lightning/invoice` API.
- * Returns null when the invoice can't be parsed or has no amount
- * (amount-less invoices are valid but require user-entered amount).
- *
- * Why local: Strike, Ark, and any non-CoinOS-authed user previously
- * couldn't auto-extract the invoice amount because the existing
- * `handleLighteningInvoice` path goes through CoinOS. That left the
- * sats field empty, so the Strike payment-quote API received
- * `amount: 0` and silently rejected the invoice.
- */
-function decodeBolt11Sats(invoice: string): number | null {
-    try {
-        const decoded = bolt11.decode(invoice);
-        // bolt11 lib exposes `satoshis` for amount-bearing invoices and
-        // `millisatoshis` as a fallback string. Prefer satoshis when set;
-        // fall back to msat / 1000 (rounded down) when only msat is present.
-        if (decoded?.satoshis && decoded.satoshis > 0) {
-            return decoded.satoshis;
-        }
-        if (decoded?.millisatoshis) {
-            const msat = Number(decoded.millisatoshis);
-            if (Number.isFinite(msat) && msat > 0) {
-                return Math.floor(msat / 1000);
-            }
-        }
-        return null;
-    } catch (err) {
-        if (__DEV__) console.log('[Send] bolt11 decode failed:', err);
-        return null;
-    }
-}
-
+import { readInvoiceAmount } from "@Cypher/helpers/lightningInvoiceAmount";
 
 export function startsWithLn(str: string) {
     return str.startsWith("ln");
@@ -184,22 +148,8 @@ export default function SendScreen({ navigation, route }: any) {
                 setTimeout(() => handleLighteningInvoice(), 500);
             } else {
                 const trimmed = sender.trim().toLowerCase();
-                const decodedSats = decodeBolt11Sats(trimmed);
-                if (decodedSats !== null && decodedSats > 0) {
-                    // Compute fiat now so we can both populate the field
-                    // (in case the user backs out of Review) and pass a
-                    // ready value into the Review screen below.
-                    const rate = Number(info?.matchedRate) || 0;
-                    // SendScreen's matchedRate convention is
-                    // currency-per-BTC (mirrors handleLighteningInvoice:
-                    //   `sats * matchedRate * btc(1)` → fiat). sats × btc(1)
-                    // = BTC, × rate = fiat.
-                    const fiatNum = rate > 0 ? decodedSats * rate * btc(1) : 0;
-                    const fiatStr = fiatNum > 0 ? fiatNum.toFixed(2) : '';
-                    setSats(String(decodedSats));
-                    setIsSats(true);
-                    if (fiatStr) setUSD(fiatStr);
-
+                const invoice = readInvoiceAmount(trimmed);
+                if (invoice.kind === 'amount') {
                     // Auto-jump to Review for non-zero amount invoices —
                     // Bam's UX request: "if its an invoice with [an
                     // amount], it should just take the user to the
@@ -207,27 +157,54 @@ export default function SendScreen({ navigation, route }: any) {
                     // button is still wired up if the user hits it
                     // before the navigation lands.
                     setIsPaste(false); // prevent re-entry on focus return
-                    dispatchNavigate('ReviewPayment', {
-                        ...info,
-                        value: String(decodedSats),
-                        converted: fiatStr,
-                        isSats: true,
-                        to: info?.isWithdrawal ? info?.to : trimmed,
-                        fees: 0,
-                        type: 'lightening',
-                        matchedRate: info?.matchedRate,
-                        currency: info?.currency,
-                        recommendedFee: recommendedFee || 0,
-                        receiveType: info?.receiveType,
-                    });
+                    reviewInvoiceAtItsAmount(trimmed, invoice.sats);
                 }
                 // Amount-less invoices: leave sats empty so the user
                 // enters a value via the keyboard. The Strike API still
                 // accepts that path because amount-less invoices require
                 // an explicit amount in the payload.
+                // An invoice that cannot be read: nothing happens here,
+                // since this also runs while the invoice is still being
+                // typed. Next refuses it and says why.
             }
         }
     }, [sender, isPaste, info?.destination])
+
+    /**
+     * Goes to the review with an invoice that names its own amount, at that amount.
+     *
+     * The invoice decides what is paid, not the amount field, so the review is always handed the
+     * invoice's amount: on paste, and on Next when a different amount was typed after the paste.
+     */
+    const reviewInvoiceAtItsAmount = (invoiceText: string, invoiceSats: number) => {
+        // Compute fiat now so we can both populate the field
+        // (in case the user backs out of Review) and pass a
+        // ready value into the Review screen below.
+        const rate = Number(info?.matchedRate) || 0;
+        // SendScreen's matchedRate convention is
+        // currency-per-BTC (mirrors handleLighteningInvoice:
+        //   `sats * matchedRate * btc(1)` → fiat). sats × btc(1)
+        // = BTC, × rate = fiat.
+        const fiatNum = rate > 0 ? invoiceSats * rate * btc(1) : 0;
+        const fiatStr = fiatNum > 0 ? fiatNum.toFixed(2) : '';
+        setSats(String(invoiceSats));
+        setIsSats(true);
+        if (fiatStr) setUSD(fiatStr);
+
+        dispatchNavigate('ReviewPayment', {
+            ...info,
+            value: String(invoiceSats),
+            converted: fiatStr,
+            isSats: true,
+            to: info?.isWithdrawal ? info?.to : invoiceText,
+            fees: 0,
+            type: 'lightening',
+            matchedRate: info?.matchedRate,
+            currency: info?.currency,
+            recommendedFee: recommendedFee || 0,
+            receiveType: info?.receiveType,
+        });
+    };
 
     async function requestCameraPermission() {
         if (Platform.OS === 'android') {
@@ -264,6 +241,10 @@ export default function SendScreen({ navigation, route }: any) {
     // }, []);
 
     const handleLighteningInvoice = async () => {
+        // An invoice this app cannot read is not passed on to be read elsewhere and reviewed at
+        // someone else's reading of it. Nothing is said here, since this runs unasked: Next
+        // refuses the invoice and says why.
+        if (readInvoiceAmount(sender).kind === 'unreadable') return;
         setIsLoading(true);
         try {
             const response = await getInvoiceByLightening(sender);
@@ -275,7 +256,8 @@ export default function SendScreen({ navigation, route }: any) {
                     ...info,
                     value: response.amount_msat / 1000,
                     converted: dollarAmount,
-                    isSats: isSats,
+                    // `value` is in sats here whichever unit the amount field is set to.
+                    isSats: true,
                     to: info?.isWithdrawal ? info?.to : sender,
                     fees: 0,
                     type: 'lightening',
@@ -335,13 +317,47 @@ export default function SendScreen({ navigation, route }: any) {
             setIsLoading(false);
             return;
         } else if (startsWithLn(sender)) { //lightening invoice
+            const invoiceText = sender.trim();
+            const invoice = readInvoiceAmount(invoiceText);
+            // Without a reading of the invoice there is no amount to put on the review, and asking
+            // the user to type one would only put their guess there. Stop, and say what to do.
+            if (invoice.kind === 'unreadable') {
+                Alert.alert(
+                    loc.cypherbox.payments.common.invoice_unreadable_title,
+                    loc.cypherbox.payments.common.invoice_unreadable,
+                    [{ text: loc._.ok }],
+                );
+                setIsLoading(false);
+                return;
+            }
+            // The invoice names its own amount, and that amount is what gets paid: review that one,
+            // whatever the amount field says. The field can differ when an amount is typed after
+            // the paste, so say why the review shows another number.
+            if (invoice.kind === 'amount') {
+                const typedSats = Number(isSats ? sats : usd);
+                if (typedSats > 0 && typedSats !== invoice.sats) {
+                    SimpleToast.show(
+                        String(loc.formatString(loc.cypherbox.payments.common.invoice_sets_amount, { sats: invoice.sats.toLocaleString() })),
+                        SimpleToast.LONG,
+                    );
+                }
+                reviewInvoiceAtItsAmount(invoiceText, invoice.sats);
+                setIsLoading(false);
+                return;
+            }
+            // No amount in the invoice: the typed amount is the amount, so there has to be one.
+            if (!(Number(sats) > 0)) {
+                SimpleToast.show(loc.cypherbox.payments.common.enter_amount, SimpleToast.SHORT);
+                setIsLoading(false);
+                return;
+            }
             try {
                 dispatchNavigate('ReviewPayment', {
                     ...info,
                     value: sats,
                     converted: usd,
                     isSats: isSats,
-                    to: info?.isWithdrawal ? info?.to : sender,
+                    to: info?.isWithdrawal ? info?.to : invoiceText,
                     fees: 0,
                     type: 'lightening',
                     matchedRate: info?.matchedRate,
