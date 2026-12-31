@@ -19,6 +19,7 @@ import {
     forgetTronDepositCharge,
     getFlashnetOrder,
     getFlashnetPair,
+    getFlashnetPayoutFloor,
     requestFlashnetQuote,
 } from '../../src/api/flashnetAPIs';
 import {
@@ -319,6 +320,53 @@ describe('getFlashnetPair', () => {
         const e = await getFlashnetPair(BTC, USDT_TRON).catch((x: unknown) => x);
         expect(e).toBeInstanceOf(ChainSwapError);
         expect(e).not.toBeInstanceOf(VenueUnavailableError);
+    });
+});
+
+describe('getFlashnetPayoutFloor', () => {
+    const LN = asset('btc', 'lightning');
+    const tooSmall = () => fail(400, { error: { code: 'amount_too_small', message: 'Amount too small' } });
+
+    it('asks exact-out at rising sizes from the amount itself and returns the first that prices, with its deposit', async () => {
+        // 2026-12-31 on the Lightning route: 29,000 sats refused bare, a
+        // tenth more priced.
+        fetchMock
+            .mockResolvedValueOnce(tooSmall())
+            .mockResolvedValueOnce(tooSmall())
+            .mockResolvedValueOnce(ok({ amountMode: 'exact_out', targetAmountOut: '31900', requiredAmountIn: '18447200', inputBufferBps: 20 }));
+        const floor = await getFlashnetPayoutFloor(USDT_TRON, LN, '0.00029');
+        expect(urls()).toEqual([
+            expect.stringContaining('amountMode=exact_out&amount=29000'),
+            expect.stringContaining('amountMode=exact_out&amount=30450'),
+            expect.stringContaining('amountMode=exact_out&amount=31900'),
+        ]);
+        expect(urls()[0]).toContain(
+            '/estimate?sourceChain=tron&sourceAsset=USDT&destinationChain=lightning&destinationAsset=BTC',
+        );
+        expect(floor).toEqual({ settleAmount: '0.000319', depositAmount: '18.4472' });
+    });
+
+    it('reports a payout that prices as it is', async () => {
+        fetchMock.mockResolvedValueOnce(ok({ requiredAmountIn: '17926734' }));
+        await expect(getFlashnetPayoutFloor(USDT_TRON, LN, '0.00031')).resolves.toEqual({
+            settleAmount: '0.00031',
+            depositAmount: '17.926734',
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives up as a bare size refusal past five times the amount, and passes any other refusal on', async () => {
+        fetchMock.mockResolvedValue(tooSmall());
+        const e = await getFlashnetPayoutFloor(USDT_TRON, LN, '0.00029').catch((x: unknown) => x);
+        expect(e).toBeInstanceOf(AmountOutOfRangeError);
+        expect((e as AmountOutOfRangeError).min).toBeUndefined();
+        expect(fetchMock).toHaveBeenCalledTimes(9);
+
+        fetchMock.mockReset().mockRejectedValue(new TypeError('Network request failed'));
+        await expect(getFlashnetPayoutFloor(USDT_TRON, LN, '0.00029')).rejects.toBeInstanceOf(VenueUnavailableError);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await expect(getFlashnetPayoutFloor(USDT_TRON, LN, '0')).rejects.toBeInstanceOf(AmountOutOfRangeError);
     });
 });
 

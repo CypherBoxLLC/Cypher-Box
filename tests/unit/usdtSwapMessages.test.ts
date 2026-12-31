@@ -29,6 +29,7 @@ import {
     describeLightningFloor,
     describeNotReady,
     describeQuoteError,
+    describeSizedPayoutFloor,
     describeUsdtSwap,
     isBareSizeRefusal,
     shortDestination,
@@ -78,6 +79,14 @@ describe('describeNotReady', () => {
         expect(describeNotReady({ ready: false, code: 'INSUFFICIENT_USDT' }, true).action).toBe('change_destination');
     });
 
+    it('points it back at the amount when a wallet of ours sized the invoice from it', () => {
+        expect(describeNotReady({ ready: false, code: 'INSUFFICIENT_USDT' }, true, true)).toEqual({
+            message: 'Your USDT balance does not cover this swap at the current price. Enter a smaller amount.',
+            action: 'change_amount',
+        });
+        expect(describeNotReady({ ready: false, code: 'INSUFFICIENT_USDT' }, false, true).action).toBe('change_amount');
+    });
+
     it('says how long to wait for bandwidth, in words', () => {
         const wait = (retryAfterSeconds: number) =>
             describeNotReady({ ready: false, code: 'BANDWIDTH_UNAVAILABLE', retryAfterSeconds }, false).message;
@@ -85,6 +94,19 @@ describe('describeNotReady', () => {
         expect(wait(12 * 60)).toContain('try again in about 12 minutes.');
         expect(wait(5 * 3600)).toContain('try again in about 5 hours.');
         expect(describeNotReady({ ready: false, code: 'BANDWIDTH_UNAVAILABLE' }, false).action).toBe('none');
+    });
+});
+
+describe('describeSizedPayoutFloor', () => {
+    it('names the least to enter for a payout into a wallet of ours, and the remedy alone when the route would not say', () => {
+        expect(describeSizedPayoutFloor('Bark Vault', '19.87')).toEqual({
+            message: 'The smallest swap into your Bark Vault right now is about 19.87 USDT. Enter a larger amount.',
+            action: 'change_amount',
+        });
+        expect(describeSizedPayoutFloor('Bark Vault', null)).toEqual({
+            message: 'This swap is too small for the Lightning route right now. Enter a larger amount.',
+            action: 'change_amount',
+        });
     });
 });
 

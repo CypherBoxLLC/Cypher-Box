@@ -5,11 +5,9 @@ import { ActivityIndicator, ScrollView, View } from "react-native";
 
 import { ScreenLayout, Text } from "@Cypher/component-library";
 import { GradientButton } from "@Cypher/components";
-import { getFlashnetPair, getTronConversionTerms, type TronConversionTerms } from "@Cypher/api/flashnetAPIs";
-import type { ChainSwapPair } from "@Cypher/services/chainSwap/types";
-import { USDT_ON_TRON } from "@Cypher/services/tron/conversion";
-import { LIGHTNING_BTC, formatSats } from "@Cypher/services/tron/swapDestination";
-import { describeLightningFloor } from "@Cypher/services/tron/swapMessages";
+import { getTronConversionTerms, type TronConversionTerms } from "@Cypher/api/flashnetAPIs";
+import { formatSats } from "@Cypher/services/tron/swapDestination";
+import { describeLightningFloor, describeSizedPayoutFloor } from "@Cypher/services/tron/swapMessages";
 import { resolveHotVaultTronAccount } from "@Cypher/services/tron/account";
 import { RECOMMENDED_SWAP_USDT, USDT_ASSET_LABEL } from "@Cypher/services/tron/constants";
 import { prepareBitcoinSale } from "@Cypher/services/tron/sellConversion";
@@ -39,7 +37,14 @@ import { colors } from "@Cypher/style-guide";
 
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import loc from "../../../loc";
-import { invoiceForSwapPayout, isLightningPayoutWallet, isSwapPayoutWallet, lightningPayoutFigures, offersOpenInvoice } from "./lightningPayout";
+import {
+    type LightningPayoutPricing,
+    invoiceForSwapPayout,
+    isLightningPayoutWallet,
+    isSwapPayoutWallet,
+    offersOpenInvoice,
+    priceLightningPayout,
+} from "./lightningPayout";
 import type { VaultSale } from "../UsdtSwapCapsules/coverage";
 import { strikeBitcoinSats } from "./strikeBalance";
 import { addressForVaultPayout, findVaultWallet, isVaultPayoutWallet } from "./vaultPayout";
@@ -135,8 +140,8 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     const navigation = useNavigation<any>();
     const [wallet, setWallet] = useState<SwapWallet | null>(null);
     const [terms, setTerms] = useState<TronConversionTerms | null>(null);
-    /** The Lightning route's own pricing, read once a Lightning wallet is picked. */
-    const [lightningPair, setLightningPair] = useState<ChainSwapPair | null>(null);
+    /** The Lightning route's own pricing and figures, read once a Lightning wallet is picked. */
+    const [lightningPricing, setLightningPricing] = useState<LightningPayoutPricing | null>(null);
     const [pricingLightning, setPricingLightning] = useState(false);
     /** Asking the chosen wallet for an invoice. A latch, so one tap asks once. */
     const [gettingInvoice, setGettingInvoice] = useState(false);
@@ -162,21 +167,24 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
     // here, at the user's size, as soon as such a wallet is picked.
     const lightningWallet = buying && wallet && isLightningPayoutWallet(wallet) ? wallet : null;
     useEffect(() => {
+        setLightningPricing(null);
         if (!lightningWallet) {
-            setLightningPair(null);
             setPricingLightning(false);
             return undefined;
         }
-        let alive = true;
+        // A sized invoice is priced net of our fee, so the terms come first.
+        // They always arrive: the fallback answers when the backend is slow.
         setPricingLightning(true);
-        getFlashnetPair(USDT_ON_TRON, LIGHTNING_BTC, sendAmount)
-            .then((pair) => {
-                if (alive) setLightningPair(pair);
+        if (!terms) return undefined;
+        let alive = true;
+        priceLightningPayout(lightningWallet, sendAmount, terms)
+            .then((pricing) => {
+                if (alive) setLightningPricing(pricing);
             })
             .catch(() => {
                 // The card's figures stand, as before: the quote step prices
                 // the swap for real and refuses what the route will not take.
-                if (alive) setLightningPair(null);
+                if (alive) setLightningPricing(null);
             })
             .finally(() => {
                 if (alive) setPricingLightning(false);
@@ -184,12 +192,20 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
         return () => {
             alive = false;
         };
-    }, [lightningWallet, sendAmount]);
+    }, [lightningWallet, sendAmount, terms]);
     const openInvoice = lightningWallet !== null && offersOpenInvoice(lightningWallet);
-    const lightningFigures = lightningWallet && lightningPair ? lightningPayoutFigures(lightningPair, sendAmount, openInvoice) : null;
-    const shownRate = lightningFigures ? lightningPair!.rate : rate;
+    const lightningPair = lightningWallet ? (lightningPricing?.pair ?? null) : null;
+    const lightningFigures = lightningWallet ? (lightningPricing?.figures ?? null) : null;
+    const shownRate = lightningPair ? lightningPair.rate : rate;
     const shownReceive = lightningFigures ? lightningFigures.receiveBtc : receiveAmount;
-    const lightningFloor = lightningFigures?.floorUsdt && lightningPair ? describeLightningFloor(lightningPair, false).message : null;
+    // The floor in the user's terms. For a sized invoice it is the least that
+    // writes one the route pays, which is above the route's own minimum.
+    const lightningFloor =
+        lightningWallet && lightningPair && lightningFigures?.floorUsdt
+            ? openInvoice
+                ? describeLightningFloor({ min: lightningFigures.floorUsdt, rate: lightningPair.rate }, false).message
+                : describeSizedPayoutFloor(WALLET_LABEL[lightningWallet], lightningFigures.floorUsdt).message
+            : null;
 
     const sendAsset = sendAssetOf(direction);
     const receiveAsset = receiveAssetOf(direction);
@@ -341,19 +357,28 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
             // Each wallet answers with the one thing a swap needs to pay it.
             // A Lightning wallet gives an invoice: open where its rail allows,
             // so the user's USDT stays the amount and the payout is what it
-            // buys; sized from the Lightning route's rate otherwise, and that
-            // swap is priced backwards from it. A vault gives a receive
-            // address and no amount, so the USDT stays the amount, exact_in.
+            // buys; sized from the Lightning route's pricing net of our fee
+            // otherwise, and that swap is priced backwards from it. A vault
+            // gives a receive address and no amount, so the USDT stays the
+            // amount, exact_in.
             let destination: string;
             if (isLightningPayoutWallet(wallet)) {
-                const sizingRate = lightningPair?.rate ?? rate;
-                if (!openInvoice && !sizingRate) {
-                    setProblem('Could not price this swap. Try again.');
-                    return;
+                // A sized invoice carries the figure the review showed. Never
+                // the card's rate: an invoice sized from that asked for more
+                // than the USDT bought, and the quote then said the balance
+                // did not cover it.
+                let sats = 0;
+                if (!openInvoice) {
+                    if (!lightningFigures) {
+                        setProblem('Could not price this swap. Try again.');
+                        return;
+                    }
+                    if (!lightningFigures.invoiceSats) {
+                        setProblem(describeSizedPayoutFloor(WALLET_LABEL[wallet], lightningFigures.floorUsdt).message);
+                        return;
+                    }
+                    sats = lightningFigures.invoiceSats;
                 }
-                const sats = sizingRate
-                    ? new BigNumber(sendAmount).multipliedBy(sizingRate).shiftedBy(8).integerValue(BigNumber.ROUND_DOWN).toNumber()
-                    : 0;
                 destination = (await invoiceForSwapPayout(wallet, sats)).bolt11;
             } else if (isVaultPayoutWallet(wallet)) {
                 destination = await addressForVaultPayout(wallet, wallets || [], {
@@ -391,6 +416,11 @@ export default function SwapReview({ direction, sendAmount, receiveAmount, rate 
                     {!!rateLine && <Text style={review.rateLine}>{rateLine}</Text>}
                     {lightningFigures?.atLeastSats && (
                         <Text style={review.rateLine}>{loc.cypherbox.usdt_sale.open_invoice_note}</Text>
+                    )}
+                    {lightningWallet && !openInvoice && !!lightningFigures?.invoiceSats && (
+                        <Text style={review.rateLine}>
+                            {`Written on your ${WALLET_LABEL[lightningWallet]}'s invoice. The quote works out the USDT you send from it, about what you entered.`}
+                        </Text>
                     )}
                 </View>
 
