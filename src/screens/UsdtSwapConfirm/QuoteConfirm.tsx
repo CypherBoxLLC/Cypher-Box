@@ -17,7 +17,15 @@ import {
     labelForSwapDestination,
     planUsdtSwap,
 } from "@Cypher/services/tron/swapDestination";
-import { describeLightningFloor, describeNotReady, describeQuoteError, isBareSizeRefusal, type QuoteRefusal } from "@Cypher/services/tron/swapMessages";
+import {
+    describeLightningFloor,
+    describeNotReady,
+    describeQuoteError,
+    describeSizedPayoutFloor,
+    isBareSizeRefusal,
+    type QuoteRefusal,
+} from "@Cypher/services/tron/swapMessages";
+import { AmountOutOfRangeError } from "@Cypher/services/chainSwap/types";
 import useAuthStore from "@Cypher/stores/authStore";
 import type { UsdtSwapPayout } from "@Cypher/services/tron/swapRun";
 import { usdtSwapRunner, whenUsdtSwapStoreReady } from "@Cypher/stores/usdtSwapStore";
@@ -26,7 +34,9 @@ import { colors } from "@Cypher/style-guide";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import Biometric from "../../../class/biometrics";
 import loc from "../../../loc";
+import { sizedPayoutFloor } from "./lightningPayout";
 import styles from "./styles";
+import { WALLET_LABEL } from "./WalletPicker";
 
 type ReadyConversion = Extract<PreparedUsdtConversion, { ready: true }>;
 
@@ -159,6 +169,9 @@ export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) 
         [amount, destination],
     );
     const exactOut = plan?.mode === 'exact_out';
+    // An invoice one of this app's Lightning wallets wrote for the amount the
+    // user entered: its size is the user's amount, not a destination to swap.
+    const ownSizedInvoice = exactOut && (payout === 'ark' || payout === 'coinos');
 
     const [quote, setQuote] = useState<QuoteState>({ kind: 'quoting' });
     const [slowQuote, setSlowQuote] = useState(false);
@@ -199,15 +212,22 @@ export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) 
             setQuote(
                 prepared.ready
                     ? { kind: 'ready', prepared }
-                    : { kind: 'refused', refusal: describeNotReady(prepared, exactOut) },
+                    : { kind: 'refused', refusal: describeNotReady(prepared, exactOut, ownSizedInvoice) },
             );
         } catch (error) {
             if (run !== quoteRun.current) return;
             let refusal = describeQuoteError(error, exactOut);
-            // The Lightning route refuses a small swap without saying how
-            // small is too small. Price the route once to find its floor, so
-            // the user hears a number rather than "a different amount".
-            if (isBareSizeRefusal(error) && plan.settle.network === 'lightning') {
+            if (ownSizedInvoice && payout && error instanceof AmountOutOfRangeError && error.max === undefined) {
+                // The invoice was sized from the user's USDT, so a payout too
+                // small is an amount too small: find the least that pays and
+                // tell it as the amount to enter, not as an invoice to change.
+                const floor = await sizedPayoutFloor(plan.amount);
+                if (run !== quoteRun.current) return;
+                refusal = describeSizedPayoutFloor(WALLET_LABEL[payout], floor);
+            } else if (isBareSizeRefusal(error) && plan.settle.network === 'lightning') {
+                // The Lightning route refuses a small swap without saying how
+                // small is too small. Price the route once to find its floor, so
+                // the user hears a number rather than "a different amount".
                 try {
                     const pair = await getFlashnetPair(USDT_ON_TRON, plan.settle, exactOut ? undefined : plan.amount);
                     if (run !== quoteRun.current) return;
@@ -218,7 +238,7 @@ export default function QuoteConfirm({ amount, destinationRaw, payout }: Props) 
             }
             setQuote({ kind: 'refused', refusal });
         }
-    }, [destination, plan, account, exactOut]);
+    }, [destination, plan, account, exactOut, ownSizedInvoice, payout]);
 
     // Book once, on opening. Not on the dependencies: the wallet list is
     // rebuilt as the app saves, and each rebuild would book another quote.

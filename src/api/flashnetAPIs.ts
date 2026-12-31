@@ -53,6 +53,13 @@ const BACKEND_URL = 'https://cypherbox-backend.onrender.com/flashnet';
  * other, so a fixed ladder of amounts would be wrong in one of them.
  */
 const PROBE_SCALES = [1, 4, 20] as const;
+/**
+ * Multiples of a payout to try when finding the smallest the route pays. Finer
+ * than PROBE_SCALES, and starting at the amount itself: the answer is told to
+ * a user as the amount to enter, and a step of four would send them far past
+ * the floor.
+ */
+const PAYOUT_PROBE_SCALES = [1, 1.05, 1.1, 1.2, 1.35, 1.5, 2, 3, 5] as const;
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 // Longer for the backend: an idle instance on its host can take most of a
@@ -430,6 +437,64 @@ export async function getFlashnetPair(
         ...(fixedCost ? { fixedCost } : {}),
         ...(minSettleAmount ? { minSettleAmount } : {}),
     };
+}
+
+export type FlashnetPayoutFloor = {
+    /** The smallest payout found to price, in settle units. Decimal string. */
+    readonly settleAmount: string;
+    /** What Flashnet needs deposited for it, in deposit units, before any affiliate fee. Decimal string. */
+    readonly depositAmount: string;
+};
+
+/**
+ * The smallest payout the route prices, from `settleAmount` upwards.
+ *
+ * Flashnet refuses a payout too small for a route without saying how small is
+ * too small (measured 2026-12-31 on tron:USDT to lightning:BTC, exact-out:
+ * 29,000 sats refused bare, 31,000 priced; the floor is its $15 notional on
+ * the payout, which no bound in /limits states in sats). So the exact-out
+ * estimate is asked at rising sizes, and the first that prices is the answer,
+ * with the deposit Flashnet wants for it. The amount itself is tried first,
+ * so a payout that prices is reported as it is.
+ *
+ * Throws AmountOutOfRangeError, with no bounds, when nothing up to five times
+ * the amount prices; any other refusal is the venue's and is thrown as is.
+ */
+export async function getFlashnetPayoutFloor(
+    deposit: ChainAsset,
+    settle: ChainAsset,
+    settleAmount: string,
+    opts: FlashnetRequestOptions = {},
+): Promise<FlashnetPayoutFloor> {
+    const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const query = routeQuery(deposit, settle);
+    const onError = (status: number, body: unknown) => mapFlashnetError(status, body as FlashnetErrorBody | null, undefined);
+    const depositDecimals = decimalsFor(deposit);
+    const settleDecimals = decimalsFor(settle);
+    const from = new BigNumber(settleAmount);
+    if (!from.isFinite() || from.isLessThanOrEqualTo(0)) {
+        throw new AmountOutOfRangeError(settleAmount, undefined, undefined);
+    }
+    for (const scale of PAYOUT_PROBE_SCALES) {
+        const attempt = from.multipliedBy(scale).decimalPlaces(settleDecimals, BigNumber.ROUND_UP).toFixed();
+        try {
+            const estimate = await request<Json>(
+                `${BASE_URL}/estimate?${query}&amountMode=exact_out&amount=${encodeURIComponent(toSmallestUnits(attempt, settleDecimals))}`,
+                { method: 'GET', headers: { Accept: 'application/json' } },
+                timeout,
+                onError,
+            );
+            const required = estimate.requiredAmountIn;
+            if (typeof required !== 'string') {
+                throw new VenueUnavailableError('flashnet', true, 'Flashnet did not price this payout');
+            }
+            return { settleAmount: attempt, depositAmount: fromSmallestUnits(required, depositDecimals) };
+        } catch (error) {
+            // Only a size refusal is worth stepping up from.
+            if (!(error instanceof AmountOutOfRangeError)) throw error;
+        }
+    }
+    throw new AmountOutOfRangeError(settleAmount, undefined, undefined);
 }
 
 /* ------------------------------------------------------------------ */

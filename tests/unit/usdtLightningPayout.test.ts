@@ -13,6 +13,8 @@ import {
     lightningPayoutFigures,
     offersOpenInvoice,
     payoutBoundProblem,
+    priceLightningPayout,
+    sizedPayoutFloor,
 } from '../../src/screens/UsdtSwapConfirm/lightningPayout';
 import coinosProvider from '../../src/services/lightningSwap/providers/coinos';
 import strikeProvider from '../../src/services/lightningSwap/providers/strike';
@@ -20,6 +22,19 @@ import strikeProvider from '../../src/services/lightningSwap/providers/strike';
 const mockCreateInvoice = jest.fn();
 const mockCoinosCreateInvoice = jest.fn();
 const mockProviders: Record<string, any> = {};
+const mockGetPair = jest.fn();
+const mockPayoutFloor = jest.fn();
+// The backend's terms as published on 2026-09-19: a 2.47 USDT Relay charge,
+// a 1% margin and $1.10 of energy grossed up for the 20% Flashnet keeps, and
+// nothing quoted under 15 USDT.
+const mockTerms = { charge: '2.47', flatFee: '1.375', rateFee: '0.0125', minimum: '15' };
+
+jest.mock('@Cypher/api/flashnetAPIs', () => ({
+    getFlashnetPair: (...args: any[]) => mockGetPair(...args),
+    getFlashnetPayoutFloor: (...args: any[]) => mockPayoutFloor(...args),
+    getTronConversionTerms: async () => mockTerms,
+}));
+jest.mock('@Cypher/services/tron/conversion', () => ({ USDT_ON_TRON: { coin: 'usdt', network: 'tron' } }));
 
 jest.mock('@Cypher/services/lightningSwap', () => ({
     getLightningSwapProvider: (id: string) => mockProviders[id],
@@ -146,7 +161,7 @@ describe('the CoinOS rail writing an open invoice', () => {
 
 describe("the review's figures for a Lightning payout", () => {
     it('prices the payout from the Lightning route, with its at-least for an open invoice', () => {
-        const figures = lightningPayoutFigures(lightningPair, '17.86', true);
+        const figures = lightningPayoutFigures(lightningPair, '17.86', true, mockTerms);
         // 17.86 at the route's rate, not the on-chain rate the card showed.
         expect(figures.receiveBtc).toBe('0.00031961');
         expect(figures.atLeastSats).toBe('31798');
@@ -154,17 +169,104 @@ describe("the review's figures for a Lightning payout", () => {
         expect(figures.floorUsdt).toBeNull();
     });
 
-    it('sizes the invoice in whole sats from that rate when the rail cannot leave it open', () => {
-        const figures = lightningPayoutFigures(lightningPair, '17.86', false);
-        expect(figures.invoiceSats).toBe(31961);
+    it('sizes the invoice from what Flashnet converts once our fee is off the deposit, less the headroom, and shows that as what arrives', () => {
+        const figures = lightningPayoutFigures(lightningPair, '17.86', false, mockTerms);
+        // 17.86 deposited leaves Flashnet 13.642635 USDT after our fee as the
+        // backend sizes it on an exact-out quote and after Relay's charge. At
+        // the venue's own rate (ours with the proportional fee put back) that
+        // buys 24,723 sats, and 1% is kept off for the price moving.
+        expect(figures.invoiceSats).toBe(24476);
+        expect(figures.receiveBtc).toBe('0.00024476');
         expect(figures.atLeastSats).toBeNull();
+        expect(figures.floorUsdt).toBeNull();
+        // Until 2026-12-31 the invoice was the whole 17.86 at the rate, 31,961
+        // sats, which cost about 19.4 USDT to pay.
+        expect(figures.invoiceSats).toBeLessThan(31961);
+    });
+
+    it("names the backend's minimum in the user's terms when the deposit after our fee is under it", () => {
+        const figures = lightningPayoutFigures(lightningPair, '16', false, mockTerms);
+        // 16 leaves 14.26 after the fee, under the 15 the backend quotes from;
+        // 16.75 is the least that leaves 15.
+        expect(figures.floorUsdt).toBe('16.75');
+        expect(figures.invoiceSats).toBe(21146);
+    });
+
+    it('sizes nothing from a deposit the fee would eat', () => {
+        const figures = lightningPayoutFigures(lightningPair, '3', false, mockTerms);
+        expect(figures.invoiceSats).toBe(0);
+        expect(figures.receiveBtc).toBe('0');
+        expect(figures.floorUsdt).toBe('16.75');
     });
 
     it("names the route's floor when the USDT is under it, and no at-least the route did not state", () => {
-        const figures = lightningPayoutFigures({ ...lightningPair, min: '18.65', minSettleAmount: undefined }, '17.86', true);
+        const figures = lightningPayoutFigures({ ...lightningPair, min: '18.65', minSettleAmount: undefined }, '17.86', true, mockTerms);
         expect(figures.floorUsdt).toBe('18.65');
         expect(figures.atLeastSats).toBeNull();
-        expect(lightningPayoutFigures({ ...lightningPair, min: '18.65' }, '18.65', true).floorUsdt).toBeNull();
+        expect(lightningPayoutFigures({ ...lightningPair, min: '18.65' }, '18.65', true, mockTerms).floorUsdt).toBeNull();
+        // Sized, the higher of the route's floor and the backend's is told.
+        expect(lightningPayoutFigures({ ...lightningPair, min: '18.65' }, '16', false, mockTerms).floorUsdt).toBe('18.65');
+    });
+});
+
+describe('pricing the Lightning route for a payout', () => {
+    beforeEach(() => {
+        mockGetPair.mockReset().mockResolvedValue(lightningPair);
+        mockPayoutFloor.mockReset();
+    });
+
+    it("prices an open invoice at the user's USDT and asks nothing more of the route", async () => {
+        const pricing = await priceLightningPayout('coinos', '17.86', mockTerms);
+        expect(mockGetPair).toHaveBeenCalledWith({ coin: 'usdt', network: 'tron' }, { coin: 'btc', network: 'lightning' }, '17.86');
+        expect(mockPayoutFloor).not.toHaveBeenCalled();
+        expect(pricing.pair).toBe(lightningPair);
+        expect(pricing.figures.invoiceSats).toBeNull();
+    });
+
+    it('prices a sized invoice at what Flashnet converts after our fee, then checks the route pays it', async () => {
+        mockPayoutFloor.mockResolvedValue({ settleAmount: '0.00024476', depositAmount: '13.7' });
+        const pricing = await priceLightningPayout('ark', '17.86', mockTerms);
+        expect(mockGetPair.mock.calls[0][2]).toBe('13.642635');
+        expect(mockPayoutFloor).toHaveBeenCalledWith({ coin: 'usdt', network: 'tron' }, { coin: 'btc', network: 'lightning' }, '0.00024476');
+        expect(pricing.figures.invoiceSats).toBe(24476);
+        expect(pricing.figures.floorUsdt).toBeNull();
+    });
+
+    it('carries the least to enter when the route only pays a larger payout', async () => {
+        // The route first priced 31,000 sats, for which Flashnet wanted 17.396
+        // USDT before our fee (2026-12-29).
+        mockPayoutFloor.mockResolvedValue({ settleAmount: '0.00031', depositAmount: '17.396' });
+        const pricing = await priceLightningPayout('ark', '17.86', mockTerms);
+        expect(pricing.figures.floorUsdt).toBe('21.82');
+        expect(pricing.figures.invoiceSats).toBe(24476);
+    });
+
+    it('leaves the figures as priced when the route cannot be asked, for the quote step to refuse', async () => {
+        mockPayoutFloor.mockRejectedValue(new Error('Could not reach Flashnet'));
+        const pricing = await priceLightningPayout('ark', '17.86', mockTerms);
+        expect(pricing.figures.floorUsdt).toBeNull();
+        expect(pricing.figures.invoiceSats).toBe(24476);
+    });
+
+    it('does not ask the route about an invoice already known to be under a floor', async () => {
+        const pricing = await priceLightningPayout('ark', '16', mockTerms);
+        expect(pricing.figures.floorUsdt).toBe('16.75');
+        expect(mockPayoutFloor).not.toHaveBeenCalled();
+    });
+});
+
+describe('the least to enter once the route refused a sized invoice', () => {
+    beforeEach(() => mockPayoutFloor.mockReset());
+
+    it('works the smallest payout the route prices back to the amount to enter', async () => {
+        mockPayoutFloor.mockResolvedValue({ settleAmount: '0.00031', depositAmount: '17.396' });
+        await expect(sizedPayoutFloor('0.00029086')).resolves.toBe('21.82');
+        expect(mockPayoutFloor).toHaveBeenCalledWith({ coin: 'usdt', network: 'tron' }, { coin: 'btc', network: 'lightning' }, '0.00029086');
+    });
+
+    it('says nothing when the route cannot be made to say', async () => {
+        mockPayoutFloor.mockRejectedValue(new Error('nothing priced'));
+        await expect(sizedPayoutFloor('0.00029086')).resolves.toBeNull();
     });
 });
 

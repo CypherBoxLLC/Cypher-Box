@@ -39,13 +39,26 @@ function waitPhrase(seconds: number): string {
     return `${Math.round(minutes / 60)} hours`;
 }
 
-/** Why prepareUsdtConversion booked nothing. */
+/**
+ * Why prepareUsdtConversion booked nothing.
+ *
+ * `ownInvoice` says the invoice was written by a wallet of this app for the
+ * amount the user entered (a sized payout). Its size is then the user's
+ * amount, not a destination they could swap for another.
+ */
 export function describeNotReady(
     notReady: Exclude<PreparedUsdtConversion, { ready: true }>,
     exactOut: boolean,
+    ownInvoice = false,
 ): QuoteRefusal {
     switch (notReady.code) {
         case 'INSUFFICIENT_USDT':
+            if (exactOut && ownInvoice) {
+                return {
+                    message: 'Your USDT balance does not cover this swap at the current price. Enter a smaller amount.',
+                    action: 'change_amount',
+                };
+            }
             return exactOut
                 ? {
                       message: 'Your USDT balance does not cover this invoice. Receive more USDT, or use a smaller invoice.',
@@ -83,6 +96,19 @@ export function describeLightningFloor(pair: { readonly min: string; readonly ra
     const sats = new BigNumber(pair.min).multipliedBy(pair.rate).shiftedBy(8).integerValue(BigNumber.ROUND_CEIL);
     const payout = sats.isFinite() && sats.isGreaterThan(0) ? `about ${formatSats(sats.toFixed())} sats (${usdt} USDT)` : `about ${usdt} USDT`;
     return { message: `The smallest Lightning payout right now is ${payout}. Use a larger invoice.`, action: 'change_destination' };
+}
+
+/**
+ * The least to enter for a payout into a wallet of this app whose invoice
+ * carries an amount, once the route refused the one sized from the user's
+ * USDT. `floorUsdt` is that amount in the user's terms (sizedPayoutFloor);
+ * null when the route could not be made to say, which still names the remedy.
+ */
+export function describeSizedPayoutFloor(walletName: string, floorUsdt: string | null): QuoteRefusal {
+    const message = floorUsdt
+        ? `The smallest swap into your ${walletName} right now is about ${formatUsdtExact(floorUsdt)} USDT. Enter a larger amount.`
+        : `This swap is too small for the Lightning route right now. Enter a larger amount.`;
+    return { message, action: 'change_amount' };
 }
 
 /** Whether a quote refusal is a size refusal that named no floor, which the Lightning route is known to send. */
