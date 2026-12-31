@@ -40,9 +40,13 @@ import {
     checkSaleAmount,
     chooseArkDepositRail,
     classifyArkFeeFailure,
+    estimateLightningSaleReserve,
     estimateStrikeSaleReserve,
     isBitcoinSaleSource,
+    isLightningSaleSource,
     isSalePaymentPending,
+    lightningInvoiceForSale,
+    payBitcoinSaleFromLightningAccount,
     payBitcoinSaleFromStrike,
     strikeInvoiceForSale,
     depositAssetForSale,
@@ -403,6 +407,75 @@ describe('classifyArkFeeFailure', () => {
         expect(failure.kind).toBe('unknown');
         expect(failure.raw).toBe('something odd');
         expect(classifyArkFeeFailure(undefined, endpoints)).toEqual({ kind: 'unknown', detail: null, raw: '' });
+    });
+});
+
+describe('selling from a CoinOS account', () => {
+    const T0 = 1797000000000;
+    const lightningSale = {
+        deposit: LIGHTNING_BTC_DEPOSIT,
+        depositAddress: INVOICE_20000,
+        depositSats: 20000,
+        quote: { expiresAt: new Date(T0 + 120_000) } as any,
+    };
+
+    it('is a Lightning sale source, quoted on the Lightning route whatever rail is asked for', () => {
+        expect(isBitcoinSaleSource('coinos')).toBe(true);
+        expect(isLightningSaleSource('coinos')).toBe(true);
+        expect(isLightningSaleSource('strike')).toBe(true);
+        expect(isLightningSaleSource('ark')).toBe(false);
+        expect(isLightningSaleSource('hot')).toBe(false);
+        expect(depositAssetForSale('coinos')).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(depositAssetForSale('coinos', 'onchain')).toEqual(LIGHTNING_BTC_DEPOSIT);
+        expect(eligibleSaleSources([{ source: 'coinos', spendableSats: 20001 }], 20000)).toEqual(['coinos']);
+        expect(eligibleSaleSources([{ source: 'coinos', spendableSats: 20000 }], 20000)).toEqual([]);
+    });
+
+    it('takes the quote invoice, and names CoinOS when the quote is not one it can pay', () => {
+        expect(lightningInvoiceForSale(lightningSale, 'coinos')).toBe(INVOICE_20000);
+        expect(() => lightningInvoiceForSale({ deposit: ONCHAIN_BTC_DEPOSIT, depositAddress: 'bc1qdeposit' }, 'coinos')).toThrow(
+            /no Lightning invoice for CoinOS/,
+        );
+    });
+
+    it("keeps back the CoinOS rail's own headroom, which is calibrated apart from Strike's", async () => {
+        // The CoinOS rail keeps 0.6% with a 2-sat floor; the Strike rail has its own figure.
+        const coinosReserve = jest.fn(async (sats: number) => Math.max(2, Math.ceil(sats * 0.006)));
+        await expect(estimateLightningSaleReserve({ depositSats: 20000 }, 'coinos', { feeReserve: coinosReserve })).resolves.toEqual({
+            reserveSats: 120,
+            grossAtMostSats: 20120,
+        });
+        await expect(estimateLightningSaleReserve({ depositSats: 100 }, 'coinos', { feeReserve: coinosReserve })).resolves.toEqual({
+            reserveSats: 2,
+            grossAtMostSats: 102,
+        });
+    });
+
+    it('pays the invoice for exactly the deposit while the quote holds, with no fee figure since CoinOS gives none', async () => {
+        const pay = jest.fn().mockResolvedValue({ id: 'coinos-payment-1' });
+        const deps = { available: () => true, pay, now: () => T0 + 1000 };
+        await expect(payBitcoinSaleFromLightningAccount(lightningSale, 'coinos', deps)).resolves.toEqual({ id: 'coinos-payment-1', feeSats: null });
+        expect(pay).toHaveBeenCalledWith(INVOICE_20000, 20000);
+    });
+
+    it('refuses before asking CoinOS when it is not connected or the quote has expired, naming CoinOS', async () => {
+        const pay = jest.fn();
+        await expect(
+            payBitcoinSaleFromLightningAccount(lightningSale, 'coinos', { available: () => false, pay, now: () => T0 }),
+        ).rejects.toThrow(/CoinOS is not connected/);
+        await expect(
+            payBitcoinSaleFromLightningAccount(lightningSale, 'coinos', { available: () => true, pay, now: () => T0 + 120_000 }),
+        ).rejects.toThrow(/expired/);
+        expect(pay).not.toHaveBeenCalled();
+    });
+
+    it('lets a pending CoinOS payment through as pending, never as a failure', async () => {
+        const pending = Object.assign(new Error('Coinos did not confirm the payment in time.'), { name: 'PaymentPendingError' });
+        const pay = jest.fn().mockRejectedValue(pending);
+        await expect(
+            payBitcoinSaleFromLightningAccount(lightningSale, 'coinos', { available: () => true, pay, now: () => T0 }),
+        ).rejects.toBe(pending);
+        expect(isSalePaymentPending(pending)).toBe(true);
     });
 });
 
