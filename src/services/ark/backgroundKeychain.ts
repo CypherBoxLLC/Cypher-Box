@@ -36,7 +36,7 @@ const BG_KEYCHAIN_ACCOUNT = 'ark';
  * opens the app before expiry, whereas the alternative is an un-gated copy of
  * a mnemonic the user never agreed to store.
  */
-function seedOnDeviceConsented(): boolean {
+export function seedOnDeviceConsented(): boolean {
     return useAuthStore.getState().arkWallet?.keychainSaved === true;
 }
 
