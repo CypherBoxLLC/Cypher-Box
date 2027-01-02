@@ -14,6 +14,9 @@ interface PrivacyComponent extends React.FC {
   // Screens showing a recovery phrase or a SeedQR: always protected, whatever the privacy setting.
   protectSecret: () => void;
   releaseSecret: () => void;
+  // Screens showing or taking a recovery phrase where screenshots stay allowed: only the app-switcher preview is hidden.
+  hideFromAppSwitcher: () => void;
+  releaseFromAppSwitcher: () => void;
 }
 
 const Privacy: PrivacyComponent = () => {
@@ -60,5 +63,11 @@ Privacy.protectSecret = () => {
 Privacy.releaseSecret = () => {
   if (removeSecretScreen() && !isPrivacyBlurOn()) Obscure.deactivateObscure();
 };
+
+// Android can hide the Recents preview only with FLAG_SECURE, which also blocks screenshots. These screens keep
+// screenshots working, so nothing is done here.
+Privacy.hideFromAppSwitcher = () => {};
+
+Privacy.releaseFromAppSwitcher = () => {};
 
 export default Privacy;

@@ -10,6 +10,7 @@ import {
     blocksToDays,
     cancelArkPendingRound,
     computeExitFeeReserveSats,
+    arkOnchainRecoverBlockedMessage,
     estimateArkOnchainRecover,
     fetchArkMinBoardSats,
     isVtxoMidRound,
@@ -103,6 +104,7 @@ export default function ArkWallet({
         arkBalanceDetail,
         arkExitFeeReserveSats,
         setArkExitFeeReserveSats,
+        arkExitInProgress,
         arkExitRecommendedReserveSats,
         setArkExitRecommendedReserveSats,
         walletID,
@@ -231,6 +233,12 @@ export default function ArkWallet({
         // deposit — so don't nag. The reserve is managed/released from the
         // Settings exit-fee screen.
         if ((arkExitFeeReserveSats ?? 0) > 0) return null;
+        // While any exit runs (the user's own, or one bark started), the
+        // on-chain funds pay its fees. Offering to recover them here would
+        // stall the exit, and "too small to board" is not what they are.
+        const exitRunning = arkExitInProgress ||
+            ((arkVtxos ?? []) as { exiting?: boolean }[]).some((v) => !!v.exiting);
+        if (exitRunning) return null;
         const confirmed = arkBalanceDetail?.onchainBoardingSats ?? 0;
         const confirming = arkBalanceDetail?.onchainConfirmingSats ?? 0;
         if (confirmed <= 0 && confirming <= 0) return null;
@@ -250,7 +258,7 @@ export default function ArkWallet({
             sats: confirming, color: colors.green, stuck: false,
             label: String(loc.formatString(loc.cypherbox.ark.wallet.boarding_confirming, { amount: confirming })),
         };
-    }, [arkBalanceDetail, minBoardSats, boardingHiddenAfterRecover, arkExitFeeReserveSats]);
+    }, [arkBalanceDetail, minBoardSats, boardingHiddenAfterRecover, arkExitFeeReserveSats, arkExitInProgress, arkVtxos]);
 
     /**
      * F3 — drain a stuck on-chain boarding deposit back to the Hot Vault.
@@ -258,9 +266,8 @@ export default function ArkWallet({
      * Shown only for the STUCK_BELOW_MIN row (a sub-50k deposit the ASP will
      * never board). Resolves a fresh Hot Vault change address (the on-chain
      * wallet the funds came from for in-app top-ups), confirms amount + fee in
-     * a modal, then calls the recover service. The bark SDK's OnchainWallet has
-     * no utxos()/drain(), so the destination is a Hot Vault address rather than
-     * the esplora-resolved original sender.
+     * a modal, then calls the recover service. The destination is a Hot Vault
+     * address: the SDK lists deposits (utxos()) but not who sent them.
      */
     const handleRecoverBoard = React.useCallback(async () => {
         if (recovering) return;
@@ -274,31 +281,8 @@ export default function ArkWallet({
             return;
         }
 
-        let est;
-        try {
-            est = await estimateArkOnchainRecover(arkBalanceDetail?.onchainBoardingSats ?? 0);
-        } catch {
-            Alert.alert(
-                loc.cypherbox.ark.wallet.recovery_unavailable_title,
-                loc.cypherbox.ark.wallet.recovery_unavailable_body,
-            );
-            return;
-        }
-
-        if (est.confirmedSats <= 0) {
-            // Already boarded / left in the meantime — nothing to do.
-            setBoardingHiddenAfterRecover(true);
-            return;
-        }
-        if (!est.economical) {
-            Alert.alert(
-                loc.cypherbox.ark.wallet.too_small_title,
-                loc.cypherbox.ark.wallet.too_small_body,
-            );
-            return;
-        }
-
         // Fresh Hot Vault change address (no Electrum round-trip needed).
+        // Resolved before the estimate: the fee depends on the output it pays.
         let destAddress: string;
         try {
             destAddress = hotVault._getInternalAddressByIndex(hotVault.getNextFreeChangeAddressIndex());
@@ -311,9 +295,42 @@ export default function ArkWallet({
             return;
         }
 
+        let est;
+        try {
+            est = await estimateArkOnchainRecover(arkBalanceDetail?.onchainBoardingSats ?? 0, destAddress);
+        } catch {
+            Alert.alert(
+                loc.cypherbox.ark.wallet.recovery_unavailable_title,
+                loc.cypherbox.ark.wallet.recovery_unavailable_body,
+            );
+            return;
+        }
+
+        if (est.confirmedSats <= 0) {
+            // Already boarded / left in the meantime: nothing to do.
+            setBoardingHiddenAfterRecover(true);
+            return;
+        }
+        // An exit started, or a deposit is still confirming.
+        const blockedMessage = arkOnchainRecoverBlockedMessage(est);
+        if (blockedMessage) {
+            Alert.alert(loc.cypherbox.ark.wallet.recovery_unavailable_title, blockedMessage);
+            return;
+        }
+        if (!est.economical) {
+            Alert.alert(
+                loc.cypherbox.ark.wallet.too_small_title,
+                loc.cypherbox.ark.wallet.too_small_body,
+            );
+            return;
+        }
+
+        const confirmBody = est.depositCount > 1
+            ? loc.formatString(loc.cypherbox.ark.wallet.recover_confirm_body_deposits, { amount: est.recoverableSats, fee: est.feeSats, count: est.depositCount })
+            : loc.formatString(loc.cypherbox.ark.wallet.recover_confirm_body, { amount: est.recoverableSats, fee: est.feeSats });
         Alert.alert(
             loc.cypherbox.ark.wallet.recover_confirm_title,
-            String(loc.formatString(loc.cypherbox.ark.wallet.recover_confirm_body, { amount: est.recoverableSats, fee: est.feeSats })),
+            String(confirmBody),
             [
                 { text: loc._.cancel, style: 'cancel' },
                 {
@@ -321,7 +338,7 @@ export default function ArkWallet({
                     onPress: async () => {
                         setRecovering(true);
                         try {
-                            const res = await recoverArkOnchainBoard(destAddress, est.confirmedSats, est.feeRateSatPerVb);
+                            const res = await recoverArkOnchainBoard(destAddress, est);
                             setBoardingHiddenAfterRecover(true);
                             if (res.status === 'already-cleared') {
                                 Alert.alert(loc.cypherbox.ark.wallet.nothing_to_recover_title, loc.cypherbox.ark.wallet.nothing_to_recover_body);

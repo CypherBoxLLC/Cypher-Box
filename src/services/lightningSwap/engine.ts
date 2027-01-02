@@ -8,8 +8,11 @@
  */
 
 import * as registry from './registry';
+import { invoiceAsksExactly } from './invoiceAmount';
+import loc from '../../../loc';
 import {
     InvoiceCreationFailedError,
+    LightningSwapError,
     PaymentFailedError,
     PaymentPendingError,
     type LightningSwapProviderId,
@@ -29,7 +32,12 @@ export type SwapOptions = {
  *   1. Look up both providers; throw ProviderUnavailableError if either
  *      isn't connected.
  *   2. Destination creates a BOLT11 invoice for `amountSats`.
- *   3. Source pays that invoice.
+ *   3. The invoice is decoded and must ask for exactly `amountSats`.
+ *   4. Source pays that invoice.
+ *
+ * `amountSats` must be a whole number of sats. Callers that derive it from a
+ * fiat amount round it first, so the number the user sees is the number
+ * swapped.
  *
  * Errors are wrapped as {InvoiceCreationFailed,PaymentFailed}Error so
  * the UI can decide whether the failure was on the receive or send side
@@ -51,6 +59,13 @@ export async function swap(
     const from = registry.require(fromId);
     const to = registry.require(toId);
 
+    // Every rail moves whole sats. Each destination would round a fractional
+    // amount its own way and the amount check below could never pass, so stop
+    // here, before asking anyone for an invoice.
+    if (!Number.isSafeInteger(amountSats) || amountSats <= 0) {
+        throw new LightningSwapError('Swap amount must be a whole number of sats');
+    }
+
     // Step 1: destination creates the invoice.
     let bolt11: string;
     try {
@@ -61,6 +76,20 @@ export async function swap(
     }
     if (!bolt11) {
         throw new InvoiceCreationFailedError(toId, new Error('empty invoice returned'));
+    }
+
+    // Step 1b: the invoice must ask for exactly the amount the user entered,
+    // to the millisat. The source pays what the invoice says (Strike and
+    // Coinos go by the invoice alone; Bark is also handed the entered amount,
+    // see providers/ark.ts), and the success screen shows the entered amount,
+    // so the two have to be the same number before anything is paid. An
+    // invoice with no amount is refused too: what it collects is not fixed.
+    if (!invoiceAsksExactly(bolt11, amountSats)) {
+        if (__DEV__) console.log('[lightningSwap] invoice from', toId, 'does not ask for', amountSats, 'sats, not paying');
+        throw new InvoiceCreationFailedError(
+            toId,
+            new Error(loc.cypherbox.services.lightning_swap.invoice_amount_mismatch),
+        );
     }
 
     // Step 2: source pays. Stamp the start so destination-confirmation only

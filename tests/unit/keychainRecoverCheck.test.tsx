@@ -25,6 +25,7 @@ import {
 import { dispatchReset } from '../../src/helpers/navigation';
 
 jest.mock('../../blue_modules/BlueElectrum', () => ({ connectMain: jest.fn() }));
+jest.mock('../../src/custom-hooks/useHideFromAppSwitcher', () => () => {});
 jest.mock('../../blue_modules/storage-context', () => {
     const React = require('react');
     return { BlueStorageContext: React.createContext({ addAndSaveWallet: () => {}, wallets: [] }) };

@@ -96,8 +96,8 @@
     "create_password": "Create a password",
     "create_password_explanation": "The decoy storage password must be different from your main storage password.",
     "help": "Under certain circumstances, you might be forced to disclose a password. To keep your coins safe, Cypher Box can create another encrypted storage with a different password. Under pressure, you may disclose this password to a third party. If entered in Cypher Box, it will unlock a decoy storage. This will seem legit to the third party, but it will secretly keep your main storage with coins safe.",
-    "help2": "The decoy storage will be fully functional and you can store small amounts there so it looks believable. Note: this only masks your Hot and Cold Vaults. Your Lightning accounts (Strike, CoinOS) will remain visible in both interfaces since they are custodial accounts tied to your login.",
-    "help2_no_strike": "The decoy storage will be fully functional and you can store small amounts there so it looks believable. Note: this only masks your Hot and Cold Vaults. Your CoinOS Lightning account will remain visible in both interfaces since it is a custodial account tied to your login.",
+    "help2": "The decoy storage will be fully functional and you can store small amounts there so it looks believable. Note: this only masks your Hot and Cold Vaults. Your Bark Vault stays visible in both interfaces. Your Lightning accounts (Strike, CoinOS) will remain visible in both interfaces since they are custodial accounts tied to your login.",
+    "help2_no_strike": "The decoy storage will be fully functional and you can store small amounts there so it looks believable. Note: this only masks your Hot and Cold Vaults. Your Bark Vault stays visible in both interfaces. Your CoinOS Lightning account will remain visible in both interfaces since it is a custodial account tied to your login.",
     "password_should_not_match": "Password is currently in use. Please try a different password.",
     "passwords_do_not_match": "Passwords do not match. Please try again.",
     "retype_password": "Re-type password",
@@ -1019,6 +1019,7 @@
         "no_hot_vault_address_body": "Could not derive a Hot Vault address to recover to.",
         "recover_confirm_title": "Recover stuck funds",
         "recover_confirm_body": "Send {amount} sats back to your Hot Vault? This is an on-chain transaction. The network fee is about {fee} sats.",
+        "recover_confirm_body_deposits": "Send {amount} sats back to your Hot Vault? This is an on-chain transaction. The network fee is about {fee} sats because the funds are in {count} separate deposits.",
         "recover": "Recover",
         "nothing_to_recover_title": "Nothing to recover",
         "nothing_to_recover_body": "These funds already cleared.",
@@ -1477,6 +1478,14 @@
         "start_of_fee_list": "You have reached the start of the fee list.",
         "verify_destination_address": "Please verify the destination address",
         "provider_invoice_failed": "{provider} couldn't create an invoice: {error}",
+        "invoice_unreadable_title": "Invoice can't be read",
+        "invoice_unreadable": "Cypher Box can't read this Lightning invoice, so it can't show you the amount it asks for. Ask the recipient for a new invoice.",
+        "invoice_amount_differs_title": "Amount doesn't match the invoice",
+        "invoice_amount_differs": "This invoice asks for {sats} sats, which is not the amount shown here. Nothing was sent. Go back and paste the invoice again.",
+        "invoice_check_failed_title": "Couldn't check the invoice",
+        "invoice_check_failed": "CoinOS didn't answer when asked to check this invoice, so nothing was sent. Check your connection and try again.",
+        "invoice_amount_unconfirmed": "The amount of this invoice couldn't be confirmed with CoinOS, so nothing was sent. Ask the recipient for a new invoice.",
+        "invoice_sets_amount": "This invoice sets its own amount: {sats} sats.",
         "add_note": "Add note",
         "network_fee_label": "Network Fee:  ",
         "fees_label": "Fees:  ",
@@ -1534,6 +1543,10 @@
         "strike_payment_failed": "Strike payment failed: {error}",
         "sending_onchain_to": "Sending {sats} sats on-chain to {destination}…",
         "onchain_quote_failed": "Failed to create on-chain quote",
+        "strike_amount_differs_title": "Amount doesn't match",
+        "strike_amount_differs": "Strike is set to send {quoted} sats, but this screen shows {shown} sats. Nothing was sent. Go back and enter the amount again.",
+        "strike_amount_unconfirmed_title": "Couldn't check the amount",
+        "strike_amount_unconfirmed": "Strike didn't confirm the amount for this send, so nothing was sent. Go back and try again.",
         "sats_sent_to": "{sats} sats sent to {destination}",
         "withdrawal_failed_safe": "Purchase succeeded but the withdrawal failed. Your sats are safe in Strike.",
         "withdrawal_failed": "Withdrawal failed",
@@ -2292,6 +2305,7 @@
         "no_hot_vault_address_message": "Could not derive a Hot Vault address to release to.",
         "release_title": "Release on-chain funds",
         "release_message": "Send {sats} sats back to your Hot Vault? This is an on-chain transaction; the network fee is about {fee} sats.",
+        "release_message_deposits": "Send {sats} sats back to your Hot Vault? This is an on-chain transaction; the network fee is about {fee} sats because the funds are in {count} separate deposits.",
         "release_button": "Release",
         "nothing_to_release_title": "Nothing to release",
         "already_cleared": "These funds already cleared.",
@@ -2396,6 +2410,7 @@
         "onchain_funds": "On-chain funds",
         "reserved_desc": "{sats} sats are reserved on-chain to pay Emergency Exit fees. Start the exit at least 1 day before your soonest capsule expires. It unrolls on-chain and needs time to confirm, so it is not a last-minute rescue.",
         "unreserved_desc": "{sats} sats are sitting in your on-chain wallet. Reserve them to pay Emergency Exit fees, add more, or release them back to your Hot Vault.",
+        "confirming_line": "{sats} sats are on the way. They count toward exit fees once they confirm on-chain.",
         "reserved_below_recommended": "You reserved less than the recommended {sats} sats. A fee spike could stall the exit.",
         "reserved_toast": "Reserved for exit fees.",
         "reserve_as_exit_fee": "Reserve as exit fee",
@@ -3177,7 +3192,10 @@
       },
       "ark_recover": {
         "no_address": "No Bitcoin address to recover to.",
-        "too_small": "Too small to recover. The network fee is larger than the stuck amount."
+        "too_small": "Too small to recover. The network fee is larger than the stuck amount.",
+        "exit_running": "On-chain funds can't be moved while an Emergency Exit is running. The exit pays its network fees from them.",
+        "wait_confirming": "{sats} sats are still confirming on-chain. Try again once every deposit has confirmed.",
+        "fee_changed": "Nothing was sent because the amount no longer matches what was shown. Your funds are unchanged. Try again to see the current amount."
       },
       "exit_phase": {
         "under_a_minute": "under a minute",
@@ -3257,7 +3275,8 @@
         "strike_no_invoice": "Strike returned no invoice",
         "strike_pending_unconfirmed": "Strike accepted your payment (id {id}) but it's still settling on Lightning and the app can't confirm the result. Do NOT retry. Open the Strike app to check: it will either complete or refund automatically within a few hours.",
         "strike_pending_settling": "Strike payment {id} is still settling on Lightning. Do NOT retry. Open the Strike app to check. It will complete or refund automatically within a few hours.",
-        "ark_routing_fee": "Ark routing fee"
+        "ark_routing_fee": "Ark routing fee",
+        "invoice_amount_mismatch": "The invoice amount doesn't match the amount you entered, so nothing was sent. Try again."
       }
     },
     "components": {

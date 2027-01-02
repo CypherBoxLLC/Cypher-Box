@@ -15,6 +15,7 @@ import SimpleToast from "react-native-simple-toast";
 import { Text } from "@Cypher/component-library";
 import {
     classifyArkDestination,
+    arkOnchainRecoverBlockedMessage,
     estimateArkOnchainRecover,
     recoverArkOnchainBoard,
 } from "@Cypher/services/ark";
@@ -44,10 +45,9 @@ const MIN_BOARD_SATS = 50000;
  * After a broadcast it shows a persistent "pending confirmation" state with the
  * txid (instead of vanishing) until the next sync reflects the spend.
  *
- * Note on destination: the bark SDK's OnchainWallet exposes no utxos()/drain(),
- * so we can't resolve the original sender's address automatically — the user
- * pastes/enters the destination (Hot Vault prefilled). For in-app top-ups the
- * Hot Vault IS where the funds came from.
+ * Note on destination: the SDK lists the wallet's deposits (utxos()) but not
+ * who sent them, so the user pastes/enters the destination (Hot Vault
+ * prefilled). For in-app top-ups the Hot Vault IS where the funds came from.
  */
 export default function ArkOnchainRecoverSection() {
     const arkBalanceDetail = useAuthStore((s) => s.arkBalanceDetail);
@@ -159,13 +159,18 @@ export default function ArkOnchainRecoverSection() {
             SimpleToast.show(loc.cypherbox.strike.ark_onchain_recover.enter_valid_address, SimpleToast.LONG);
             return;
         }
+        const blockedMessage = est ? arkOnchainRecoverBlockedMessage(est) : null;
+        if (blockedMessage) {
+            SimpleToast.show(blockedMessage, SimpleToast.LONG);
+            return;
+        }
         if (!est || !est.economical) {
             SimpleToast.show(loc.cypherbox.strike.ark_onchain_recover.too_small_to_recover, SimpleToast.LONG);
             return;
         }
         setBusy(true);
         try {
-            const res = await recoverArkOnchainBoard(dest, est.confirmedSats, est.feeRateSatPerVb);
+            const res = await recoverArkOnchainBoard(dest, est);
             setVisible(false);
             if (res.status === "already-cleared") {
                 Alert.alert(loc.cypherbox.strike.ark_onchain_recover.nothing_to_recover_title, loc.cypherbox.strike.ark_onchain_recover.already_cleared);

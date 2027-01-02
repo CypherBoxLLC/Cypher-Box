@@ -16,17 +16,18 @@ import LinearGradient from "react-native-linear-gradient";
 import TextView from "./TextView";
 import TextViewV2 from "../Invoice/TextView"
 import useAuthStore from "@Cypher/stores/authStore";
-import { FALLBACK_FEE_TIERS, bitcoinRecommendedFee, bitcoinSendFee, getCurrencyRates, getMe, sendBitcoinPayment, sendCoinsViaUsername, sendLightningPayment } from "@Cypher/api/coinOSApis";
+import { FALLBACK_FEE_TIERS, bitcoinRecommendedFee, bitcoinSendFee, getCurrencyRates, getInvoiceByLightening, getMe, sendBitcoinPayment, sendCoinsViaUsername, sendLightningPayment } from "@Cypher/api/coinOSApis";
 import { btc, formatNumber, getStrikeCurrency, matchKeyAndValue, SATS } from "@Cypher/helpers/coinosHelper";
 import { isBitcoinOnchainAddress } from "@Cypher/helpers/bitcoinAddress";
+import { payerReadsSameAmount, readInvoiceAmount, refusalForInvoice, type InvoiceAmount, type InvoiceRefusal } from "@Cypher/helpers/lightningInvoiceAmount";
 import { FeeSelection } from "./FeeSelection/FeeSelection";
-import bolt11 from "bolt11";
 import { startsWithLn } from "../Send";
 import { BlueStorageContext } from "../../../blue_modules/storage-context";
 import { FEATURE_ARK_ENABLED } from "@Cypher/services/ark";
 import { isCoinosAllowed } from "@Cypher/services/featureFlags";
 import { CoinosRequestError, describeCoinosFailure } from "@Cypher/services/coinos/apiResponse";
 import { isCoinosWithdrawIndeterminate } from "@Cypher/services/coinos/withdrawGuard";
+import { isCoinosLightningSendNotConfirmed, lightningSendAnswerLeavesOutcomeUnknown, lightningSendErrorLeavesOutcomeUnknown } from "@Cypher/services/coinos/lightningSendGuard";
 import { describeWithdrawRefusal } from "@Cypher/services/coinos/withdrawRefusal";
 import {
     swap as runLightningSwap,
@@ -35,26 +36,44 @@ import {
     PaymentFailedError,
 } from "@Cypher/services/lightningSwap";
 
+/** How long CoinOS gets to say how it reads an invoice before the payment is called off. */
+const COINOS_INVOICE_CHECK_TIMEOUT_MS = 15_000;
+
 /**
- * Whether a BOLT11 invoice carries a non-zero amount of its own.
- * When true, Strike's payment-quote API rejects an explicit `amount.amount`
- * in the payload ("cannot specify the amount for the non-zero amount
- * invoice"), so we have to omit that field. Amount-less invoices still
- * require the explicit amount.
+ * Says why a Lightning invoice is not being paid. An alert, not a toast: the user has to do
+ * something about it (get another invoice, or paste this one again), and the text says what.
  */
-function invoiceHasAmount(invoice: string): boolean {
-    try {
-        const decoded = bolt11.decode(invoice);
-        if (decoded?.satoshis && decoded.satoshis > 0) return true;
-        if (decoded?.millisatoshis && Number(decoded.millisatoshis) > 0) return true;
-        return false;
-    } catch (_) {
-        return false;
+function showInvoiceRefusal(refusal: Exclude<InvoiceRefusal, null>, invoice: InvoiceAmount, onDismiss?: () => void) {
+    const common = loc.cypherbox.payments.common;
+    const buttons = [{ text: loc._.ok, onPress: onDismiss }];
+    if (refusal === 'amount_differs' && invoice.kind === 'amount') {
+        Alert.alert(
+            common.invoice_amount_differs_title,
+            String(loc.formatString(common.invoice_amount_differs, { sats: invoice.sats.toLocaleString() })),
+            buttons,
+        );
+        return;
     }
+    Alert.alert(common.invoice_unreadable_title, common.invoice_unreadable, buttons);
+}
+
+/**
+ * A CoinOS Lightning payment that got no answer may still complete. Say so in
+ * an alert the user has to read, then leave for Home: staying here with the
+ * swipe ready invites a second payment. The same alert the swap screen shows.
+ */
+function showCoinosSendNotConfirmed() {
+    Alert.alert(
+        loc.cypherbox.payments.swap_amount.pending_title,
+        loc.cypherbox.services.lightning_swap.coinos_pending,
+        [{ text: loc.cypherbox.payments.swap_amount.pending_ack, onPress: () => dispatchReset('HomeScreen') }],
+        { cancelable: false },
+    );
 }
 import { calculateBalancePercentage, calculatePercentage } from "../HomeScreen";
 import { createFiatExchangeQuote, executeFiatExchangeQuote, getOnChainTiers, getPaymentQoute, getPaymentQouteByLightening, getPaymentQouteByLighteningURL, getPaymentQouteByOnChain } from "@Cypher/api/strikeAPIs";
-import { mostRecentFetchedRate, fetchedRate } from "../../../blue_modules/currency";
+import { getFiatRate } from "../../../models/fiatUnit";
+import { checkStrikeOnchainQuote, satsToBtc, strikeOnchainRequestSats, strikeSendSats } from "@Cypher/helpers/strikeOnchainAmount";
 
 interface Props {
     navigation: any;
@@ -407,6 +426,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
     const [strikeFees, setStrikeFees] = useState<any[]>([]);
     const [selectedStrikeFee, setSelectedStrikeFee] = useState<any>(null);
     const [paymentQuoteData, setPaymentQuoteData] = useState<any>(null);
+    // The Strike on-chain quote now held, and the tier fee it was asked with.
+    const strikeOnchainQuoteAsk = useRef<{ paymentQuoteId?: string; tierFeeBtc?: unknown } | null>(null);
 
     const swipeButtonRef = useRef(null);
     const feeNames: Record<Fee, string> = {
@@ -449,34 +470,37 @@ export default function ReviewPayment({ navigation, route }: Props) {
         }
     }, [type])
 
-    const exchangeRate = async () => {
-        const rates = await mostRecentFetchedRate();
-        return rates
-    }
-
     const handleStrikeUser = () => {
         setBalance(Math.round(Number(strikeUser?.[0]?.available || 0) * SATS))
     }
 
     const handleRates = async () => {
-        // Use Strike account currency if available, otherwise default rate
-        if (currency && currency !== 'USD') {
-            const untypedFiatUnit = require('../../../models/fiatUnits.json');
-            const fiatUnit = untypedFiatUnit?.[currency];
-            if (fiatUnit) {
-                const rates = await fetchedRate(fiatUnit);
-                if (rates && rates?.Rate) {
-                    const numericAmount = Number(rates.Rate.replace(/[^0-9\.]/g, ''));
-                    console.log('Strike rate for', currency, ':', numericAmount);
-                    setMatchedRate(numericAmount);
-                }
-                return;
+        // matchedRate is fiat per BTC in the Strike account's currency, and it is a number from
+        // the start. The currency module's fetchedRate() and mostRecentFetchedRate() return text
+        // written for a locale (the second one in the phone's currency, not the account's), and
+        // text written for a locale is for showing, not for turning back into a number.
+        const keepIfUsable = (rate: unknown) => {
+            const numeric = Number(rate);
+            if (Number.isFinite(numeric) && numeric > 0) {
+                setMatchedRate(numeric);
+                return true;
             }
-        }
-        const rates = await exchangeRate();
-        if (rates && rates?.Rate) {
-          const numericAmount = Number(rates.Rate.replace(/[^0-9\.]/g, ''));
-          setMatchedRate(numericAmount);
+            return false;
+        };
+        try {
+            // Use Strike account currency if available, otherwise the rate this amount was made with
+            if (currency && currency !== 'USD') {
+                const untypedFiatUnit = require('../../../models/fiatUnits.json');
+                const fiatUnit = untypedFiatUnit?.[currency];
+                if (fiatUnit) {
+                    keepIfUsable(await getFiatRate(fiatUnit.endPointKey));
+                    return;
+                }
+            }
+            if (keepIfUsable(route?.params?.matchedRate)) return;
+            keepIfUsable(await getFiatRate('USD'));
+        } catch (error) {
+            console.log('error: ', error)
         }
     }
 
@@ -513,16 +537,21 @@ export default function ReviewPayment({ navigation, route }: Props) {
     }
 
     const handleStrikeBTCFee = async (onChainTierId: string) => {
-        const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
-        console.log('amount: ', amount, currency, strikeFees)
-        const BTCAmount = Number(amount) / Number(matchedRate || 1)
         const currentOnChainTier = strikeFees.find((item: any) => item.id === onChainTierId)
+        // The amount asked of Strike is the sats this screen shows, as BTC. No exchange rate
+        // takes part, so the amount asked for is the amount on the screen in every currency.
+        const requestSats = strikeOnchainRequestSats(
+            strikeSendSats(isSats, value, converted),
+            currentOnChainTier?.estimatedFee?.amount,
+            !(isEditAmount && !isMaxUSDSelected),
+        );
+        if (requestSats === null) return;
         try {
             let payload = {
                 btcAddress: to,
                 sourceCurrency: 'BTC',
                 amount: {
-                    amount: isEditAmount && !isMaxUSDSelected ? BTCAmount : BTCAmount - Number(currentOnChainTier?.estimatedFee?.amount),
+                    amount: satsToBtc(requestSats),
                     currency: 'BTC',
                     feePolicy: "INCLUSIVE"
                 },
@@ -534,6 +563,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
             const response = await getPaymentQoute(url, payload);
             console.log('response handleStrikeBTCFee: ', response, response?.data?.validationErrors)
             if(response?.amount){
+                // Remembered for the check at the swipe: the fee this quote was asked with.
+                strikeOnchainQuoteAsk.current = { paymentQuoteId: response?.paymentQuoteId, tierFeeBtc: currentOnChainTier?.estimatedFee?.amount };
                 setPaymentQuoteData(response)
             } else if (response?.data?.message){
                 SimpleToast.show(response?.data?.message, SimpleToast.SHORT)
@@ -551,12 +582,22 @@ export default function ReviewPayment({ navigation, route }: Props) {
             let payload = {}, url = '';
             const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
             if (startsWithLn(to)) {
+                // No quote for an invoice that will not be paid: one this app
+                // cannot read, or one that asks for another amount than this
+                // screen shows. Send checks the same thing; this covers the
+                // other ways onto this screen.
+                const invoice = readInvoiceAmount(to);
+                const refusal = refusalForInvoice(invoice, Number(isSats ? value : converted));
+                if (refusal) {
+                    showInvoiceRefusal(refusal, invoice, () => navigation.goBack());
+                    return;
+                }
                 // Strike rejects payloads that include `amount` for an
                 // invoice that already has a non-zero amount baked in
                 // ("cannot specify the amount for the non-zero amount
                 // invoice"). Omit `amount` in that case; only send it
                 // for amount-less invoices where Strike requires it.
-                const hasOwnAmount = invoiceHasAmount(to);
+                const hasOwnAmount = invoice.kind === 'amount';
                 payload = hasOwnAmount
                     ? {
                           lnInvoice: to,
@@ -612,7 +653,8 @@ export default function ReviewPayment({ navigation, route }: Props) {
 
     const handleStrikeOnChainFee = async () => {
         const amount =  receiveType ? isSats ? value : converted : isSats ? converted : value;
-        const btcAmount = isSats ? Number(value) / SATS : Number(value);
+        // The sats on this screen, as BTC, whichever unit was typed.
+        const btcAmount = satsToBtc(strikeSendSats(isSats, value, converted) ?? 0);
         try {
             const payload = {
                 btcAddress: to,
@@ -1212,11 +1254,60 @@ export default function ReviewPayment({ navigation, route }: Props) {
             setIsSendLoading(false);
             return;
         } else if (startsWithLn(to)) { //lightening invoice
+            // The last check before the payment, for both accounts. An invoice
+            // that names its own amount is paid at that amount, so this screen
+            // has to be showing it. An invoice this app cannot read is not paid.
+            const invoice = readInvoiceAmount(to);
+            const refusal = refusalForInvoice(invoice, Number(isSats ? value : converted));
+            if (refusal) {
+                showInvoiceRefusal(refusal, invoice);
+                setIsSendLoading(false);
+                return;
+            }
             if(receiveType){
                 try {
-                    const response = await sendLightningPayment(to, note, amount);
+                    // CoinOS reads the invoice itself and pays what it reads there. Ask it
+                    // first, and pay only when it reads the amount this screen shows. No
+                    // answer, or one this app does not understand, also means no payment.
+                    const invoiceText = to.trim();
+                    let coinosReading: unknown;
+                    try {
+                        coinosReading = await Promise.race([
+                            getInvoiceByLightening(invoiceText),
+                            new Promise((_resolve, reject) => setTimeout(() => reject(new Error('timeout')), COINOS_INVOICE_CHECK_TIMEOUT_MS)),
+                        ]);
+                    } catch (_) {
+                        Alert.alert(
+                            loc.cypherbox.payments.common.invoice_check_failed_title,
+                            loc.cypherbox.payments.common.invoice_check_failed,
+                            [{ text: loc._.ok }],
+                        );
+                        return;
+                    }
+                    if (!payerReadsSameAmount(invoice, coinosReading)) {
+                        Alert.alert(
+                            loc.cypherbox.payments.common.invoice_check_failed_title,
+                            loc.cypherbox.payments.common.invoice_amount_unconfirmed,
+                            [{ text: loc._.ok }],
+                        );
+                        return;
+                    }
+                    let response: string;
+                    try {
+                        response = await sendLightningPayment(invoiceText, note, amount);
+                    } catch (error) {
+                        // The 45 second limit, or the connection failed at the payment
+                        // step: CoinOS may still complete the payment.
+                        if (lightningSendErrorLeavesOutcomeUnknown(error)) {
+                            showCoinosSendNotConfirmed();
+                            return;
+                        }
+                        throw error;
+                    }
                     console.log('response sendLightningPayment: ', response)
-                    if (response?.startsWith('{')) {
+                    if (lightningSendAnswerLeavesOutcomeUnknown(response)) {
+                        showCoinosSendNotConfirmed();
+                    } else if (response?.startsWith('{')) {
                         const jsonLNResponse = JSON.parse(response);
                         dispatchNavigate('Transaction', { matchedRate, currency, type, value, converted, isSats, to, item: jsonLNResponse });
                     } else {
@@ -1235,7 +1326,7 @@ export default function ReviewPayment({ navigation, route }: Props) {
                     // from handlePaymentQuote — Strike returns the same
                     // "cannot specify the amount for the non-zero amount
                     // invoice" error if we double-specify here too.
-                    const hasOwnAmount = invoiceHasAmount(to);
+                    const hasOwnAmount = invoice.kind === 'amount';
                     const payload = hasOwnAmount
                         ? {
                               lnInvoice: to,
@@ -1298,6 +1389,31 @@ export default function ReviewPayment({ navigation, route }: Props) {
             } else {
                 if (selectedStrikeFee == null) {
                     SimpleToast.show(loc.cypherbox.payments.common.select_fee_rate, SimpleToast.SHORT);
+                    setIsSendLoading(false);
+                    return;
+                }
+                // The last check before the payment. The swipe executes the quote Strike gave
+                // earlier, so it has to be the on-chain quote this screen asked for, and it has
+                // to spend the sats this screen shows: no more, and no less than those sats
+                // minus the fee. A quote that cannot be read is not paid.
+                const shownSats = strikeSendSats(isSats, value, converted);
+                const quoteAsk = strikeOnchainQuoteAsk.current;
+                const isQuoteAskedHere = !!quoteAsk?.paymentQuoteId && quoteAsk.paymentQuoteId === paymentQuoteData?.paymentQuoteId;
+                const quoteCheck = checkStrikeOnchainQuote(isQuoteAskedHere ? paymentQuoteData : null, shownSats, quoteAsk?.tierFeeBtc);
+                if (quoteCheck.verdict !== 'ok') {
+                    const review = loc.cypherbox.payments.review_payment;
+                    if (quoteCheck.verdict === 'differs') {
+                        Alert.alert(
+                            review.strike_amount_differs_title,
+                            String(loc.formatString(review.strike_amount_differs, {
+                                quoted: quoteCheck.quotedSats.toLocaleString(),
+                                shown: (shownSats ?? 0).toLocaleString(),
+                            })),
+                            [{ text: loc._.ok }],
+                        );
+                    } else {
+                        Alert.alert(review.strike_amount_unconfirmed_title, review.strike_amount_unconfirmed, [{ text: loc._.ok }]);
+                    }
                     setIsSendLoading(false);
                     return;
                 }
@@ -1378,7 +1494,13 @@ export default function ReviewPayment({ navigation, route }: Props) {
                 }
             } catch (error) {
                 console.error('Error handleSendSats:', error);
-                SimpleToast.show(loc.cypherbox.payments.review_payment.send_user_failed, SimpleToast.SHORT);
+                if (isCoinosLightningSendNotConfirmed(error)) {
+                    // Not a failure: the payment may still complete, and another try
+                    // would ask the recipient for a new invoice.
+                    showCoinosSendNotConfirmed();
+                } else {
+                    SimpleToast.show(loc.cypherbox.payments.review_payment.send_user_failed, SimpleToast.SHORT);
+                }
             } finally {
                 setIsSendLoading(false);
             }

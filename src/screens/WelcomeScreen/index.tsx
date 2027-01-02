@@ -23,7 +23,11 @@ export default function WelcomeScreen() {
     }, [isClick, setClick]);
 
     const successfullyAuthenticated = async () => {
-        await startAndDecrypt()
+        // false means the storage is still closed (the password was refused). Stay here: Start asks again.
+        if (!(await startAndDecrypt())) {
+            setClick(false);
+            return;
+        }
         setWalletsInitialized(true);
         dispatch(StackActions.replace(isHandset ? 'Navigation' : 'DrawerRoot'));
     };

@@ -86,6 +86,10 @@ export interface LightningSwapProvider {
      * Ark currently ignores it for invoice receive (the SDK doesn't
      * thread comments through `bolt11Invoice` yet).
      *
+     * The invoice must ask for exactly `amountSats`. The engine decodes it
+     * and refuses the swap, before anything is paid, when the amount differs
+     * or the invoice carries no amount.
+     *
      * `sourceId` is the rail that will PAY this invoice. Providers that set
      * an invoice TTL widen it for slow sources: an Ark send takes minutes
      * (HTLC + ASP round-trip), so a short TTL expires before it settles.
@@ -93,10 +97,12 @@ export interface LightningSwapProvider {
     createInvoice(amountSats: number, memo?: string, sourceId?: LightningSwapProviderId): Promise<string>;
 
     /**
-     * Pay a BOLT11 invoice from this rail. The optional `amountSats` is
-     * a hint for amount-less invoices (e.g. zero-amount BOLT11) — for
-     * normal amount-encoded invoices providers should ignore it and pay
-     * what the invoice says.
+     * Pay a BOLT11 invoice from this rail. `amountSats` is the amount the
+     * user entered, and the engine only calls this once it has checked that
+     * the invoice asks for exactly that amount. A provider whose payment
+     * call takes an amount next to the invoice passes `amountSats`, never a
+     * number read back out of the invoice. A provider whose call takes the
+     * invoice alone pays it as is.
      */
     payInvoice(
         bolt11: string,
